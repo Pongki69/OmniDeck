@@ -4,6 +4,8 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Android 15+: lets the stream switch to smooth playback while the screen is being recorded. -->
+    <uses-permission android:name="android.permission.DETECT_SCREEN_RECORDING" />
 
     <application
         android:allowBackup="false"

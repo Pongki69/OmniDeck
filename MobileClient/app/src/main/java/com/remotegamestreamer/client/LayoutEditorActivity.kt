@@ -81,12 +81,28 @@ class LayoutEditorActivity : ComponentActivity() {
     private var selectedPresetIndex = 0
     private var updatingFields = false
     private var selectedId: String? = null
-    private var selectedDrawerId: String = "none"
+    private var activeFolder: String? = null
+
+    // What the layout looked like when the editor opened, so Discard can put it back.
+    private lateinit var originalLayout: HudLayout
+    private var originalDisplayScale = 100
+    private var originalStretch = false
+    private var originalTouchDrag = true
+    private var liveSession = false
+    private var pickingImage = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         settings = AppSettings(this)
         layoutModel = settings.layout
+        originalLayout = settings.layout
+        originalDisplayScale = settings.displayScalePercent
+        originalStretch = settings.stretchToFill
+        originalTouchDrag = settings.touchDragCamera
+        liveSession = intent.getBooleanExtra(EXTRA_LIVE_SESSION, false)
+        onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() = confirmLeave()
+        })
         hud = TouchHudOverlay(this, layoutModel, settings.stickLocked,
             settings.cameraSensitivityPercent, settings.cameraSensitivityYPercent, editMode = true, drawControllerPreview = true)
         hud.setTouchDragCameraEnabled(settings.touchDragCamera)
@@ -379,7 +395,7 @@ class LayoutEditorActivity : ComponentActivity() {
             if (!updatingFields) hud.setSelectedShape(index)
         }
 
-        iconPicker = propertySpinner(styleTabContent, "Button icon", listOf("Default label", "More menu", "HUD drawer", "Folder", "Hide HUD", "Gamepad", "Keyboard", "Back", "Camera", "Target", "Star")) { index ->
+        iconPicker = propertySpinner(styleTabContent, "Button icon", ICON_LABELS) { index ->
             if (!updatingFields) hud.setSelectedIconPreset(ICON_PRESET_IDS[index])
         }
         styleTabContent.addView(sectionLabel("Custom icon or artwork"))
@@ -515,44 +531,56 @@ class LayoutEditorActivity : ComponentActivity() {
         hideSystemBars()
     }
 
+    private fun controlName(id: String): String = when (id) {
+        "stick" -> "Left stick"
+        "rightStick" -> "Right joystick"
+        "hud" -> "Hide HUD button"
+        "edit" -> "Edit layout button"
+        "pad" -> "Mouse (touchpad)"
+        "kbd" -> "Keyboard"
+        "sens" -> "Camera sensitivity"
+        "dleft" -> "D-pad left"
+        "dup" -> "D-pad up"
+        "ddown" -> "D-pad down"
+        "dright" -> "D-pad right"
+        "select" -> "View"
+        "start" -> "Menu"
+        "guide" -> "Xbox Guide"
+        else -> if (id == "more" || id.startsWith("drawer")) "${layoutModel.drawerName(id)} folder button"
+        else HudCatalog.controls.firstOrNull { it.id == id }?.label?.ifBlank { id } ?: id
+    }
+
+    private fun hasChanges(): Boolean =
+        layoutModel.serialize() != originalLayout.serialize() ||
+            settings.displayScalePercent != originalDisplayScale ||
+            settings.stretchToFill != originalStretch ||
+            settings.touchDragCamera != originalTouchDrag
+
     private fun editorUiState(): LayoutEditorUiState {
         val placement = selectedId?.let(layoutModel::placement)
-        val controls = HudCatalog.controls.filter { spec ->
-            !spec.id.startsWith("drawer") || layoutModel.placement(spec.id).customLabel != null
-        }.map { spec ->
-            val place = layoutModel.placement(spec.id)
-            val label = spec.label.ifBlank {
-                when {
-                    spec.id == "stick" -> "Left stick"
-                    spec.id == "rightStick" -> "Right joystick"
-                    spec.id == "more" -> "More menu"
-                    spec.id == "hud" -> "Hide HUD"
-                    spec.id.startsWith("drawer") -> layoutModel.drawerName(spec.id)
-                    else -> spec.id
-                }
-            }
-            val drawerId = place.drawerId ?: if (place.inMore) "more" else null
-            val section = drawerId?.let(layoutModel::drawerName) ?: "Main"
-            EditorOption(spec.id, "$section · $label${if (place.visible) "" else " · hidden"}", drawerId)
-        }
+        val folderIds = layoutModel.drawerIds()
+        if (activeFolder != null && activeFolder !in folderIds) activeFolder = null
         return LayoutEditorUiState(
             landscape = resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE,
             gameScreen = currentScene == HudPreviewScene.GAME_SCREEN,
             showTools = showScreenTools,
-            showControls = showScreenControls,
             collapsed = inspectorCollapsed,
             tab = activeEditorTab,
-            controlOptions = controls,
-            drawers = listOf(EditorOption("none", "None · Main HUD")) + layoutModel.drawerIds().map { EditorOption(it, layoutModel.drawerName(it)) },
-            selectedDrawerId = selectedDrawerId.takeIf { it == "none" || it in layoutModel.drawerIds() } ?: "none",
+            controls = HudCatalog.controls.filter { it.kind != com.remotegamestreamer.client.input.ControlKind.GROUP_TOGGLE }.map {
+                ControlRow(it.id, controlName(it.id), layoutModel.destination(it.id), layoutModel.canUseFolders(it.id))
+            },
+            folders = folderIds.map { id ->
+                FolderInfo(id, layoutModel.drawerName(id), layoutModel.drawerControls(id).size,
+                    layoutModel.placement(id).autoCollapse, deletable = id != "more")
+            },
+            activeFolder = activeFolder,
+            canCreateFolder = folderIds.size < MAX_FOLDERS,
             selectedControl = selectedId,
+            selectedControlName = selectedId?.let(::controlName),
             presets = presetLabels(),
             selectedPreset = selectedPresetIndex.coerceIn(0, presetLabels().lastIndex),
             displayScale = settings.displayScalePercent,
             stretchToFill = settings.stretchToFill,
-            selectedVisible = placement?.visible == true,
-            selectedInMore = placement?.inMore == true,
-            moreLocked = hud.moreAnchorLocked(),
             label = placement?.customLabel.orEmpty(),
             scale = placement?.scale ?: 1f,
             opacity = placement?.opacity ?: 100,
@@ -564,6 +592,7 @@ class LayoutEditorActivity : ComponentActivity() {
             inputDescription = if (::controllerInputDescription.isInitialized) controllerInputDescription.text.toString() else "Select a physical input to inspect its behavior.",
             mappedOutput = if (::controllerOutputLabel.isInitialized) controllerOutputLabel.text.toString() else "Standard Xbox output",
             touchDragCamera = settings.touchDragCamera,
+            hasChanges = hasChanges(),
         )
     }
 
@@ -572,8 +601,6 @@ class LayoutEditorActivity : ComponentActivity() {
         onScene = { gameScreen ->
             currentScene = if (gameScreen) HudPreviewScene.GAME_SCREEN else HudPreviewScene.CONTROLLER
             hud.setPreviewScene(currentScene)
-            if (gameScreen && activeEditorTab == "Mapping") activeEditorTab = "Layout"
-            if (!gameScreen) inspectorCollapsed = false
             showScreenTools = gameScreen
             showScreenControls = false
             inspectorCollapsed = false
@@ -587,13 +614,9 @@ class LayoutEditorActivity : ComponentActivity() {
             }
             refreshComposeUi()
         },
-        onControls = { open ->
-            showScreenControls = open
-            showScreenTools = true
-            if (open) selectEditorTab("Layout") else refreshComposeUi()
-        },
         onCollapse = ::toggleInspector,
-        onSave = { settings.layout = layoutModel; finish() },
+        onSave = ::saveAndClose,
+        onDiscard = { confirmDiscard() },
         onPreset = { index ->
             selectedPresetIndex = index
             when (index) {
@@ -608,64 +631,30 @@ class LayoutEditorActivity : ComponentActivity() {
             syncFields()
         },
         onSavePreset = ::promptSavePreset,
-        onControl = { id ->
-            selectedId = id
-            hud.selectControl(id)
+        onDestination = { id, destination ->
+            layoutModel.setDestination(id, destination)
+            hud.refreshLayout()
+            selectedId = if (destination == HudLayout.HIDDEN) null else id
+            hud.selectControl(selectedId)
             updateControlsPicker()
             syncFields()
         },
-        onAddControl = ::addHiddenControl,
-        onCreateDrawer = {
-            val id = layoutModel.createDrawer()
-            if (id == null) {
-                Toast.makeText(this, "You have reached the drawer limit", Toast.LENGTH_SHORT).show()
-            } else {
-                // Creating a folder does not silently make it the destination for new controls.
-                selectedDrawerId = "none"
+        onCreateFolder = ::promptCreateFolder,
+        onSelectFolder = { id ->
+            activeFolder = id
+            if (id != null) {
                 selectedId = id
-                hud.refreshLayout()
                 hud.selectControl(id)
-                refreshComposeUi()
-                Toast.makeText(this, "Drawer created. Choose it under Add controls to when you want to use it.", Toast.LENGTH_SHORT).show()
             }
-        },
-        onDeleteDrawer = {
-            val drawerId = selectedDrawerId
-            if (layoutModel.deleteDrawer(drawerId)) {
-                selectedDrawerId = "none"
-                if (selectedId == drawerId) {
-                    selectedId = null
-                    hud.selectControl(null)
-                }
-                hud.refreshLayout()
-                updateControlsPicker()
-                syncFields()
-                refreshComposeUi()
-                Toast.makeText(this, "Drawer deleted; its controls are back on the main HUD", Toast.LENGTH_SHORT).show()
-            }
-        },
-        onSelectDrawer = { index ->
-            selectedDrawerId = if (index == 0) "none" else layoutModel.drawerIds().getOrNull(index - 1) ?: "none"
             refreshComposeUi()
         },
-        onMoveToDrawer = { id ->
-            val placement = layoutModel.placement(id)
-            val currentDrawer = placement.drawerId ?: if (placement.inMore) "more" else null
-            val destination = when {
-                selectedDrawerId == "none" -> null
-                currentDrawer == selectedDrawerId -> null
-                else -> selectedDrawerId
-            }
-            selectedId = id
-            hud.selectControl(id)
-            hud.moveSelectedToDrawer(destination)
-            updateControlsPicker()
-            syncFields()
+        onRenameFolder = ::promptRenameFolder,
+        onChooseFolderControls = ::chooseFolderControls,
+        onDeleteFolder = ::confirmDeleteFolder,
+        onAutoCollapse = { id, enabled ->
+            layoutModel.placement(id).autoCollapse = enabled
             refreshComposeUi()
         },
-        onVisibility = { hud.toggleSelectedVisible(); updateControlsPicker(); syncFields(); refreshComposeUi() },
-        onGroup = { hud.toggleSelectedGroup(); updateControlsPicker(); syncFields(); refreshComposeUi() },
-        onAnchor = { hud.toggleMoreAnchorLock(); refreshComposeUi() },
         onLabel = { hud.setSelectedLabel(it); refreshComposeUi() },
         onScale = { hud.setSelectedScale(it); refreshComposeUi() },
         onOpacity = { hud.setSelectedOpacity(it); refreshComposeUi() },
@@ -674,9 +663,17 @@ class LayoutEditorActivity : ComponentActivity() {
         onIcon = { ICON_PRESET_IDS.getOrNull(it)?.let(hud::setSelectedIconPreset); refreshComposeUi() },
         onChooseImage = ::chooseImage,
         onClearImage = { hud.setSelectedImage(null); refreshComposeUi() },
-        onHideAll = { hud.setAllVisible(false); updateControlsPicker(); syncFields(); refreshComposeUi() },
+        onHideAll = {
+            confirm("Hide every control?", "The HUD and Edit layout buttons stay visible so you can bring the rest back. Discard undoes this.", "Hide all") {
+                hud.setAllVisible(false); updateControlsPicker(); syncFields()
+            }
+        },
         onShowAll = { hud.setAllVisible(true); updateControlsPicker(); syncFields(); refreshComposeUi() },
-        onReset = { hud.resetLayout(); selectedId = null; selectedDrawerId = "none"; updateControlsPicker(); syncFields(); refreshComposeUi() },
+        onReset = {
+            confirm("Reset the layout?", "Every control goes back to its default place, style and folder, and your folders are removed. Discard undoes this until you save.", "Reset") {
+                hud.resetLayout(); selectedId = null; activeFolder = null; updateControlsPicker(); syncFields()
+            }
+        },
         onInput = { index ->
             if (index in CONTROLLER_BINDINGS.indices) {
                 controllerInputPicker.setSelection(index)
@@ -695,6 +692,150 @@ class LayoutEditorActivity : ComponentActivity() {
 
     private fun refreshComposeUi() {
         composeRevision++
+    }
+
+    private fun saveAndClose() {
+        settings.layout = layoutModel
+        finish()
+    }
+
+    /** Puts back everything the editor changed, including the settings it saves as you go. */
+    private fun discardAndClose() {
+        settings.displayScalePercent = originalDisplayScale
+        settings.stretchToFill = originalStretch
+        settings.touchDragCamera = originalTouchDrag
+        finish()
+    }
+
+    private fun confirmDiscard() {
+        if (!hasChanges()) { finish(); return } // nothing to lose: Close just leaves
+        confirm("Discard changes?", "Your layout goes back to how it was when you opened the editor.", "Discard") { discardAndClose() }
+    }
+
+    private fun confirmLeave() {
+        if (!hasChanges()) { finish(); return }
+        AlertDialog.Builder(this)
+            .setTitle("Save your layout changes?")
+            .setPositiveButton("Save") { _, _ -> saveAndClose() }
+            .setNegativeButton("Discard") { _, _ -> discardAndClose() }
+            .setNeutralButton("Keep editing", null)
+            .show()
+    }
+
+    private fun confirm(title: String, message: String, action: String, onConfirm: () -> Unit) {
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage(message)
+            .setPositiveButton(action) { _, _ -> onConfirm(); refreshComposeUi() }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun folderDialog(title: String, initialName: String, initialIcon: String, confirmLabel: String, onDone: (String, String) -> Unit) {
+        val name = EditText(this).apply {
+            hint = "Folder name"
+            setText(initialName)
+            isSingleLine = true
+            filters = arrayOf(android.text.InputFilter.LengthFilter(HudLayout.MAX_NAME))
+            setSelection(text.length)
+        }
+        val iconIds = listOf("folder", "drawer", "more", "star", "target", "gamepad", "camera")
+        val iconNames = listOf("Folder", "Drawer", "Dots", "Star", "Target", "Gamepad", "Camera")
+        val icon = Spinner(this).apply {
+            adapter = ArrayAdapter(this@LayoutEditorActivity, android.R.layout.simple_spinner_dropdown_item, iconNames)
+            setSelection(iconIds.indexOf(initialIcon).coerceAtLeast(0))
+        }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+            addView(name, matchWidth())
+            addView(TextView(this@LayoutEditorActivity).apply { text = "Button icon"; setPadding(0, dp(10), 0, 0) })
+            addView(icon, matchWidth())
+        }
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(content)
+            .setPositiveButton(confirmLabel) { _, _ -> onDone(name.text.toString(), iconIds[icon.selectedItemPosition.coerceIn(iconIds.indices)]) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun promptCreateFolder() {
+        folderDialog("New HUD folder", "", "folder", "Create") { name, icon ->
+            val id = layoutModel.createDrawer(name, icon)
+            if (id == null) {
+                Toast.makeText(this, "You can have up to $MAX_FOLDERS folders", Toast.LENGTH_SHORT).show()
+                return@folderDialog
+            }
+            activeFolder = id
+            hud.refreshLayout()
+            selectedId = id
+            hud.selectControl(id)
+            syncFields()
+        }
+    }
+
+    private fun promptRenameFolder(id: String) {
+        folderDialog("Edit folder", layoutModel.drawerName(id), layoutModel.placement(id).iconPreset, "Save") { name, icon ->
+            layoutModel.renameDrawer(id, name)
+            layoutModel.placement(id).iconPreset = icon
+            hud.invalidate()
+            refreshComposeUi()
+        }
+    }
+
+    /** The other way to fill a folder: tick the controls it should contain. */
+    private fun chooseFolderControls(folderId: String) {
+        val candidates = HudCatalog.controls.map { it.id }.filter { layoutModel.canUseFolders(it) }
+        val checked = BooleanArray(candidates.size) { layoutModel.destination(candidates[it]) == folderId }
+        val labels = candidates.map { id ->
+            val where = when (val d = layoutModel.destination(id)) {
+                folderId, HudLayout.MAIN -> ""
+                HudLayout.HIDDEN -> "  · hidden"
+                else -> "  · in ${layoutModel.drawerName(d)}"
+            }
+            controlName(id) + where
+        }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Controls in ${layoutModel.drawerName(folderId)}")
+            .setMultiChoiceItems(labels, checked) { _, which, isChecked -> checked[which] = isChecked }
+            .setPositiveButton("Done") { _, _ ->
+                candidates.forEachIndexed { i, id ->
+                    val inFolder = layoutModel.destination(id) == folderId
+                    if (checked[i] && !inFolder) layoutModel.setDestination(id, folderId)
+                    if (!checked[i] && inFolder) layoutModel.setDestination(id, HudLayout.MAIN)
+                }
+                hud.refreshLayout()
+                hud.selectControl(folderId)
+                syncFields()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun confirmDeleteFolder(id: String) {
+        val count = layoutModel.drawerControls(id).size
+        confirm(
+            "Delete ${layoutModel.drawerName(id)}?",
+            if (count == 0) "The folder is empty." else "Its $count control${if (count == 1) "" else "s"} will move back to the main HUD. No controls are deleted.",
+            "Delete folder",
+        ) {
+            layoutModel.deleteDrawer(id)
+            activeFolder = null
+            if (selectedId == id) selectedId = null
+            hud.refreshLayout()
+            updateControlsPicker()
+            syncFields()
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // Opened over a live stream: leaving the app from here must not leave the stream running.
+        if (liveSession && !isFinishing && !isChangingConfigurations && !pickingImage) {
+            LiveLayoutSession.leftApp()
+            finish()
+        }
     }
 
     private fun toggleInspector() {
@@ -968,6 +1109,7 @@ class LayoutEditorActivity : ComponentActivity() {
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
 
     private fun chooseImage() {
+        pickingImage = true
         startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "*/*"
@@ -979,6 +1121,7 @@ class LayoutEditorActivity : ComponentActivity() {
     @Deprecated("Uses the platform document picker for persistent image access")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_IMAGE) pickingImage = false
         if (requestCode != REQUEST_IMAGE || resultCode != RESULT_OK) return
         val uri = data?.data ?: return
         runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
@@ -1029,9 +1172,13 @@ class LayoutEditorActivity : ComponentActivity() {
         if (hasFocus) hideSystemBars()
     }
 
-    private companion object {
-        data class ControllerBinding(val input: String, val output: String, val behavior: String)
-        val CONTROLLER_BINDINGS = listOf(
+    companion object {
+        /** Set when the editor is opened over a running stream. */
+        const val EXTRA_LIVE_SESSION = "liveSession"
+        private const val MAX_FOLDERS = 6
+
+        private data class ControllerBinding(val input: String, val output: String, val behavior: String)
+        private val CONTROLLER_BINDINGS = listOf(
             ControllerBinding("Left trigger", "Xbox LT · analog trigger", "Trigger pressure is passed through."),
             ControllerBinding("Left bumper", "Xbox LB", "Button state remains active while pressed."),
             ControllerBinding("Left stick", "Left stick axes · X / Y", "Analog movement while the stick is held."),
@@ -1050,11 +1197,11 @@ class LayoutEditorActivity : ComponentActivity() {
             ControllerBinding("Menu", "Xbox Menu", "Button state remains active while pressed."),
             ControllerBinding("Guide", "Xbox Guide", "Button state remains active while pressed."),
         )
-        val ICON_PRESET_IDS = listOf("default", "more", "drawer", "folder", "eye", "gamepad", "keyboard", "back", "camera", "target", "star")
-        const val REQUEST_IMAGE = 41
-        const val MAX_SVG_BYTES = 16 * 1024
-        const val BUILTIN_PRESET_COUNT = 3
-        val COLORS = listOf(Color.WHITE, Color.rgb(90, 190, 255), Color.rgb(90, 220, 170),
+        private val ICON_PRESET_IDS = listOf("default", "more", "drawer", "folder", "eye", "gamepad", "keyboard", "back", "camera", "target", "star", "mouse", "edit", "guide", "sens")
+        private const val REQUEST_IMAGE = 41
+        private const val MAX_SVG_BYTES = 16 * 1024
+        private const val BUILTIN_PRESET_COUNT = 3
+        private val COLORS = listOf(Color.WHITE, Color.rgb(90, 190, 255), Color.rgb(90, 220, 170),
             Color.rgb(255, 190, 70), Color.rgb(255, 110, 100), Color.rgb(180, 130, 255))
     }
 }

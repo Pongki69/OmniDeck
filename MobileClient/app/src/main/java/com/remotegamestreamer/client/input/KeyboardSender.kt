@@ -25,20 +25,35 @@ class KeyboardSender(
 
     private val queue = LinkedBlockingQueue<Job>()
     @Volatile private var running = true
+
+    /** When true, the round trip to the PC is measured about once a second. */
+    @Volatile var measurePing = false
+
+    /** Last measured round trip in milliseconds, or -1 if unknown. */
+    @Volatile var pingMs = -1
+        private set
+    private var pingId = 0
     private val thread = Thread(::loop, "KeyboardSender").apply {
         isDaemon = true
         start()
     }
 
+    /** Long text (a paste) is split to fit one message each; [key] follows the last piece. */
     fun send(text: String, key: Int) {
-        queue.add(Job(text, key))
+        val pieces = text.chunked(Protocol.MAX_KEYBOARD_CHARS).ifEmpty { listOf("") }
+        pieces.forEachIndexed { i, piece -> queue.add(Job(piece, if (i == pieces.lastIndex) key else Protocol.KEY_NONE)) }
     }
 
     private fun loop() {
         var id = 0
         try {
             while (running) {
-                val job = queue.take()
+                // Keys go first; when idle, time a ping if the performance overlay wants one.
+                val job = queue.poll(PING_INTERVAL_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+                if (job == null) {
+                    if (measurePing) ping()
+                    continue
+                }
                 val result = deliver(++id, job)
                 if (running && result != Result.SENT) onResult(result)
                 if (result != Result.SENT) queue.clear() // never type the rest of something that partly failed
@@ -74,6 +89,29 @@ class KeyboardSender(
         return Result.NO_ANSWER
     }
 
+    private fun ping() {
+        val id = ++pingId
+        val bytes = keys.clientToHost.seal(Protocol.buildPing(token, id))
+        val buffer = ByteArray(128)
+        val plain = ByteArray(64)
+        val reply = DatagramPacket(buffer, buffer.size)
+        socket.soTimeout = PING_TIMEOUT_MS
+        val sent = System.nanoTime()
+        socket.send(DatagramPacket(bytes, bytes.size))
+        try {
+            while (true) {
+                socket.receive(reply)
+                val n = keys.control.open(buffer, reply.length, plain)
+                if (n >= 0 && Protocol.parsePong(plain, n) == id) {
+                    pingMs = ((System.nanoTime() - sent) / 1_000_000).toInt()
+                    return
+                }
+            }
+        } catch (_: SocketTimeoutException) {
+            pingMs = -1 // lost: shown as unknown rather than a misleading number
+        }
+    }
+
     fun stop() {
         running = false
         queue.clear()
@@ -83,5 +121,7 @@ class KeyboardSender(
     private companion object {
         const val RECEIVE_TIMEOUT_MS = 150
         const val MAX_ATTEMPTS = 14
+        const val PING_INTERVAL_MS = 1_000L
+        const val PING_TIMEOUT_MS = 500
     }
 }

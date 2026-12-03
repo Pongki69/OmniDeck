@@ -18,6 +18,8 @@ object Protocol {
     const val TYPE_KEY_REQUEST: Byte = 0x07
     const val TYPE_KEY_REPLY: Byte = 0x08
     const val TYPE_SECURE_HELLO: Byte = 0x09
+    const val TYPE_PING: Byte = 0x0C
+    const val TYPE_PONG: Byte = 0x0D
     const val TYPE_VIDEO: Byte = 0x10
     const val TYPE_AUDIO: Byte = 0x11
     const val TYPE_SEALED: Byte = 0x20
@@ -32,6 +34,8 @@ object Protocol {
     const val KEY_REQUEST_SIZE = 69
     const val KEY_REPLY_SIZE = 69
     const val SEALED_HEADER_SIZE = 12
+    const val PING_SIZE = 12
+    const val PONG_SIZE = 8
     private const val HEADER_SIZE = 4
 
     const val KEY_NONE = 0
@@ -57,10 +61,27 @@ object Protocol {
     private fun buffer(size: Int) = ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN)
 
     /** What the phone asks the host to stream. */
-    data class StreamRequest(val maxHeight: Int, val fps: Int, val bitrateMbps: Int, val hevc: Boolean, val sound: Boolean)
+    data class StreamRequest(
+        val maxHeight: Int,
+        val fps: Int,
+        val bitrateMbps: Int,
+        val codec: Int,
+        val sound: Boolean,
+        val profile: Int = PROFILE_BALANCED,
+    )
+
+    const val VIDEO_H264 = 0
+    const val VIDEO_HEVC = 1
+    const val VIDEO_AV1 = 2
+
+    /** Streaming modes, as the PC numbers them. */
+    const val PROFILE_BALANCED = 0
+    const val PROFILE_ULTRA_LOW = 1
+    const val PROFILE_HIGH_QUALITY = 2
 
     private const val CODEC_H264: Byte = 1
     private const val CODEC_HEVC: Byte = 2
+    private const val CODEC_AV1: Byte = 3
 
     /** [audioPort] 0 tells the host not to send sound. */
     fun buildHello(pin: Int, videoPort: Int, audioPort: Int, request: StreamRequest): ByteArray =
@@ -72,7 +93,9 @@ object Protocol {
             putShort(request.maxHeight.toShort())
             put(request.fps.toByte())
             put(request.bitrateMbps.toByte())
-            put(if (request.hevc) CODEC_HEVC else CODEC_H264)
+            put(when (request.codec) { VIDEO_HEVC -> CODEC_HEVC; VIDEO_AV1 -> CODEC_AV1; else -> CODEC_H264 })
+            put(request.profile.toByte())
+            put((request.bitrateMbps shr 8).toByte()) // high byte: bitrates above 255 Mbps
         }.array()
 
     fun buildKeyRequest(): ByteArray = buffer(KEY_REQUEST_SIZE).apply { putHeader(TYPE_KEY_REQUEST) }.array()
@@ -119,6 +142,17 @@ object Protocol {
         return KeyboardAck(b.getInt(4), b.get(8).toInt() == 1)
     }
 
+    fun buildPing(token: Int, id: Int): ByteArray =
+        buffer(PING_SIZE).apply {
+            putHeader(TYPE_PING)
+            putInt(token)
+            putInt(id)
+        }.array()
+
+    /** The echoed ping id, or null if this isn't a pong. */
+    fun parsePong(d: ByteArray, length: Int): Int? =
+        if (length == PONG_SIZE && hasHeader(d, length, TYPE_PONG)) ByteBuffer.wrap(d).order(ByteOrder.LITTLE_ENDIAN).getInt(4) else null
+
     /** Writes a full input datagram into [out], which must be [INPUT_SIZE] bytes. */
     fun writeInput(out: ByteArray, token: Int, seq: Int, s: ControllerState) {
         ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN).apply {
@@ -140,7 +174,8 @@ object Protocol {
 
     data class Welcome(
         val status: Int,
-        val isHevc: Boolean,
+        /** VIDEO_H264, VIDEO_HEVC or VIDEO_AV1: what the PC actually streams. */
+        val codec: Int,
         val fps: Int,
         val token: Int,
         val width: Int,
@@ -154,7 +189,7 @@ object Protocol {
         val b = ByteBuffer.wrap(d).order(ByteOrder.LITTLE_ENDIAN)
         return Welcome(
             status = b.get(4).toInt() and 0xFF,
-            isHevc = b.get(5).toInt() == 1,
+            codec = b.get(5).toInt() and 0xFF,
             fps = b.get(6).toInt() and 0xFF,
             token = b.getInt(8),
             width = b.getShort(12).toInt() and 0xFFFF,

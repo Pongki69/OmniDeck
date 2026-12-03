@@ -10,20 +10,33 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
+// The PC app's cyan-blue accent (HostServer/App.xaml) on a darker navy, with clearly separated
+// levels (page < card < raised) and near-white text, so screens read with strong contrast.
 private val OmniDeckColors = darkColorScheme(
-    primary = Color(0xFF42D4B1),
-    onPrimary = Color(0xFF06251E),
-    primaryContainer = Color(0xFF155849),
-    onPrimaryContainer = Color(0xFFD8FFF4),
-    secondary = Color(0xFFA8CFD2),
-    background = Color(0xFF081820),
-    onBackground = Color(0xFFF3F6FB),
-    surface = Color(0xFF112630),
-    onSurface = Color(0xFFF3F6FB),
-    surfaceVariant = Color(0xFF1A3440),
-    onSurfaceVariant = Color(0xFFBAC5D2),
-    outline = Color(0xFF34515C),
-    error = Color(0xFFFF8A80),
+    primary = Color(0xFF27D3F5),
+    onPrimary = Color(0xFF00131C),
+    primaryContainer = Color(0xFF12456E),
+    onPrimaryContainer = Color(0xFFD6F6FF),
+    secondary = Color(0xFFA9BEDB),
+    // Selected segments, chips and switches use these: keep them in the blue family, not the purple default.
+    secondaryContainer = Color(0xFF12456E),
+    onSecondaryContainer = Color(0xFFD6F6FF),
+    tertiary = Color(0xFF27D3F5),
+    tertiaryContainer = Color(0xFF12456E),
+    onTertiaryContainer = Color(0xFFD6F6FF),
+    surfaceContainer = Color(0xFF0E1A33),
+    surfaceContainerHigh = Color(0xFF16264A),
+    surfaceContainerHighest = Color(0xFF1C2E57),
+    background = Color(0xFF050B1A),
+    onBackground = Color(0xFFF5F9FF),
+    surface = Color(0xFF0E1A33),
+    onSurface = Color(0xFFF5F9FF),
+    surfaceVariant = Color(0xFF16264A),
+    onSurfaceVariant = Color(0xFFA9BEDB),
+    outline = Color(0xFF2A3F66),
+    outlineVariant = Color(0xFF22365A),
+    scrim = Color(0xFF020817),
+    error = Color(0xFFFF8FA6),
 )
 
 private val OmniDeckShapes = Shapes(

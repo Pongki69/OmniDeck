@@ -12,9 +12,12 @@ import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.LinearGradient
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.SoundEffectConstants
+import android.view.VelocityTracker
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.animation.AccelerateDecelerateInterpolator
 import kotlin.math.min
 
@@ -65,7 +68,7 @@ class ControllerMappingPreview(
     private val focusRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 2.5f * density
-        color = Color.rgb(74, 224, 105)
+        color = Color.rgb(39, 211, 245)
     }
     private val card = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(184, 34, 43, 53) }
     private val selectedCard = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(204, 29, 91, 62) }
@@ -77,13 +80,13 @@ class ControllerMappingPreview(
     private val selectedOutline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = density
-        color = Color.argb(220, 74, 224, 105)
+        color = Color.argb(220, 39, 211, 245)
     }
     private val wheelBody = Paint(Paint.ANTI_ALIAS_FLAG)
     private val wheelEdge = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = density
-        color = Color.argb(142, 103, 153, 160)
+        color = Color.argb(142, 31, 74, 151)
     }
     private val wheelItem = Paint(Paint.ANTI_ALIAS_FLAG)
     private val wheelGlow = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -96,10 +99,33 @@ class ControllerMappingPreview(
     private val imageBounds = RectF()
     private val rowRects = HashMap<String, RectF>()
     private var dragLastY = 0f
-    private var dragRemainder = 0f
+    private var dragDownY = 0f
     private var dragMoved = false
-    private var wheelPhase = 0f
+    private var dragging = false
+    /** Wheel position in items. Whole numbers sit an item in the centre; it is not wrapped. */
+    private var wheelPos = calls.indexOfFirst { it.input == selectedInput }.coerceAtLeast(0).toFloat()
+    private var wheelStep = 1f
     private var wheelAnimator: ValueAnimator? = null
+    private var velocityTracker: VelocityTracker? = null
+    private var lastTickIndex = Math.round(wheelPos)
+    private var lastTickTime = 0L
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    private val pagePaint = Paint()
+    private val lightPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    /** True while the wheel is dragged or coasting: the picture highlight follows it continuously. */
+    private var liveTracking = false
+    private var liveInput: String? = null
+    private val shownInput: String? get() = if (liveTracking) liveInput else selectedInput
+
+    /**
+     * Height at the bottom covered by the editor panel. The background still fills the whole
+     * view behind it, but the controller and wheel are laid out above it.
+     */
+    var bottomInsetPx = 0f
+        set(value) {
+            if (field != value) { field = value; invalidate() }
+        }
+    private val contentHeight: Float get() = (height - bottomInsetPx).coerceAtLeast(height * .25f)
     private var pillAnimator: ValueAnimator? = null
     private var pillExpansion = 1f
     private var highlightAnimator: ValueAnimator? = null
@@ -118,49 +144,26 @@ class ControllerMappingPreview(
         }
         selectedInput = input
         animateControllerView(input)
+        if (!dragging && wheelAnimator?.isRunning != true) animateWheelTo(calls.indexOfFirst { it.input == input })
         invalidate()
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         rowRects.clear()
-        val imageArea = RectF(width * .015f, height * .19f, width * .66f, height * .83f)
-        val backgroundPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = LinearGradient(0f, 0f, width.toFloat(), height.toFloat(),
-                intArrayOf(Color.rgb(5, 17, 25), Color.rgb(9, 39, 48), Color.rgb(8, 24, 34)),
-                floatArrayOf(0f, .52f, 1f), Shader.TileMode.CLAMP)
-        }
-        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), backgroundPaint)
-        backgroundPaint.shader = null
-        val ambientGlow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = RadialGradient(width * .40f, height * .48f, width * .52f,
-                intArrayOf(Color.argb(48, 24, 148, 116), Color.argb(18, 27, 110, 114), Color.TRANSPARENT),
-                floatArrayOf(0f, .56f, 1f), Shader.TileMode.CLAMP)
-        }
-        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), ambientGlow)
-        ambientGlow.shader = null
-        val geometry = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(13, 91, 202, 193) }
-        val sweep = android.graphics.Path().apply {
-            moveTo(width * .44f, 0f)
-            lineTo(width * .74f, 0f)
-            lineTo(width * .39f, height.toFloat())
-            lineTo(width * .13f, height.toFloat())
-            close()
-        }
-        canvas.drawPath(sweep, geometry)
-        val imageGlow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = RadialGradient(imageArea.centerX(), imageArea.centerY(), imageArea.width() * .61f,
-                intArrayOf(Color.argb(34, 54, 222, 153), Color.argb(15, 36, 151, 143), Color.TRANSPARENT),
-                floatArrayOf(0f, .57f, 1f), Shader.TileMode.CLAMP)
-        }
-        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), imageGlow)
-        imageGlow.shader = null
+        val imageArea = RectF(width * .015f, contentHeight * .19f, width * .66f, contentHeight * .83f)
+        // Plain page colour: no glows or sweeps, so the controller and wheel carry the contrast.
+        // Drawn as a rectangle: inside Compose the canvas isn't clipped to this view, so
+        // drawColor would paint over the editor panel beside it.
+        pagePaint.color = PAGE_COLOR
+        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), pagePaint)
         bitmap?.let { source ->
             val scale = min(imageArea.width() / source.width, imageArea.height() / source.height)
             val w = source.width * scale
             val h = source.height * scale
             imageBounds.set(imageArea.centerX() - w / 2, imageArea.centerY() - h / 2,
                 imageArea.centerX() + w / 2, imageArea.centerY() + h / 2)
+            drawStudioLighting(canvas)
             controllerPaint.alpha = ((1f - topViewProgress) * 255).toInt()
             canvas.drawBitmap(source, null, imageBounds, controllerPaint)
         }
@@ -170,72 +173,108 @@ class ControllerMappingPreview(
         drawWheel(canvas)
     }
 
+    /**
+     * Product-shot lighting: a soft cool key light from above and behind the controller, and a
+     * faint contact shadow under it. Kept low in brightness so the controller stays the brightest
+     * thing on screen.
+     */
+    private fun drawStudioLighting(canvas: Canvas) {
+        if (imageBounds.isEmpty) return
+        val cx = imageBounds.centerX()
+        val lightY = imageBounds.top + imageBounds.height() * .38f
+        val radius = imageBounds.width() * .78f
+        lightPaint.shader = RadialGradient(cx, lightY, radius,
+            intArrayOf(Color.argb(96, 46, 92, 160), Color.argb(40, 31, 64, 122), Color.TRANSPARENT),
+            floatArrayOf(0f, .55f, 1f), Shader.TileMode.CLAMP)
+        canvas.drawCircle(cx, lightY, radius, lightPaint)
+
+        // A thin rim of light along the top edge, as if from a light behind the controller.
+        val rimY = imageBounds.top + imageBounds.height() * .16f
+        lightPaint.shader = RadialGradient(cx, rimY, imageBounds.width() * .42f,
+            intArrayOf(Color.argb(56, 39, 211, 245), Color.TRANSPARENT), null, Shader.TileMode.CLAMP)
+        canvas.save()
+        canvas.scale(1f, .32f, cx, rimY)
+        canvas.drawCircle(cx, rimY, imageBounds.width() * .42f, lightPaint)
+        canvas.restore()
+
+        // Contact shadow: grounds the controller instead of leaving it floating.
+        val shadowY = imageBounds.bottom - imageBounds.height() * .04f
+        lightPaint.shader = RadialGradient(cx, shadowY, imageBounds.width() * .36f,
+            intArrayOf(Color.argb(150, 0, 0, 0), Color.TRANSPARENT), null, Shader.TileMode.CLAMP)
+        canvas.save()
+        canvas.scale(1f, .16f, cx, shadowY)
+        canvas.drawCircle(cx, shadowY, imageBounds.width() * .36f, lightPaint)
+        canvas.restore()
+        lightPaint.shader = null
+    }
+
     private fun drawWheel(canvas: Canvas) {
         if (calls.isEmpty()) return
-        val panel = RectF(width * .68f, height * .045f, width * .99f, height * .955f)
-        wheelBody.shader = LinearGradient(panel.left, 0f, panel.right, 0f,
-            intArrayOf(Color.rgb(10, 27, 35), Color.rgb(20, 48, 56), Color.rgb(9, 24, 32)),
-            floatArrayOf(0f, .48f, 1f), Shader.TileMode.CLAMP)
+        val panel = RectF(width * .68f, contentHeight * .045f, width * .99f, contentHeight * .955f)
+        wheelBody.color = CARD_COLOR
         canvas.drawRoundRect(panel, 24f * density, 24f * density, wheelBody)
-        wheelBody.shader = null
+        wheelEdge.color = OUTLINE_COLOR
         canvas.drawRoundRect(panel, 24f * density, 24f * density, wheelEdge)
-        wheelLabel.textSize = 9f * density
-        wheelLabel.color = Color.rgb(150, 173, 194)
+        wheelLabel.textSize = 11f * density
+        wheelLabel.color = Color.rgb(169, 190, 219)
         canvas.drawText("XBOX INPUTS", panel.left + 12f * density, panel.top + 18f * density, wheelLabel)
-        wheelLabel.textSize = 8f * density
-        wheelLabel.color = Color.rgb(123, 144, 165)
+        wheelLabel.textSize = 10f * density
+        wheelLabel.color = Color.rgb(169, 190, 219)
         val hint = "DRAG TO ROTATE"
         canvas.drawText(hint, panel.left + 12f * density, panel.bottom - 9f * density, wheelLabel)
-        val selectedIndex = calls.indexOfFirst { it.input == selectedInput }.coerceAtLeast(0)
         val centerY = panel.centerY()
         val step = panel.height() * .115f
+        wheelStep = step.coerceAtLeast(1f)
         val wheelContent = RectF(panel.left, panel.top + 28f * density, panel.right, panel.bottom - 24f * density)
         val clipSave = canvas.save()
         canvas.clipRect(wheelContent)
-        for (offset in -3..3) {
-            val item = calls[(selectedIndex + offset + calls.size) % calls.size]
+        val spinning = dragging || wheelAnimator?.isRunning == true
+        val base = kotlin.math.floor(wheelPos).toInt()
+        // Far items first, so the centred one draws on top.
+        val visible = (base - 4..base + 4).filter { kotlin.math.abs(it - wheelPos) <= 3.6f }
+            .sortedByDescending { kotlin.math.abs(it - wheelPos) }
+        for (i in visible) {
+            val item = calls[Math.floorMod(i, calls.size)]
+            val offset = i - wheelPos
             val depth = kotlin.math.abs(offset)
-            val selected = selectedInput != null && offset == 0
+            // How centred this item is: 1 in the middle, fading to 0 one row away.
+            val focus = if (selectedInput != null || spinning) (1f - depth).coerceIn(0f, 1f) else 0f
             val depthScale = 1f - depth * .095f
-            val scale = depthScale * if (selected) (1f + .085f * pillExpansion) else 1f
+            val scale = depthScale * (1f + .085f * pillExpansion * focus)
             val centerX = panel.centerX() + kotlin.math.sin(offset * .43f) * panel.width() * .055f
-            val cy = centerY + (offset + wheelPhase) * step
+            val cy = centerY + offset * step
             val itemWidth = panel.width() * .82f * scale
-            val itemHeight = step * (if (selected) .86f + .055f * pillExpansion else .82f) * depthScale
+            val itemHeight = step * (.82f + (.04f + .055f * pillExpansion) * focus) * depthScale
             val rect = RectF(centerX - itemWidth / 2f, cy - itemHeight / 2f,
                 centerX + itemWidth / 2f, cy + itemHeight / 2f)
             val visibleRect = RectF(rect)
             if (visibleRect.intersect(wheelContent)) rowRects[item.input] = visibleRect
-            val alpha = (220 - depth * 38).coerceAtLeast(90)
-            if (selected) {
-                val glowAlpha = (72 + 42 * pillExpansion).toInt().coerceIn(0, 255)
-                wheelGlow.shader = RadialGradient(rect.centerX(), cy, itemWidth * .68f,
-                    intArrayOf(Color.argb(glowAlpha, 74, 224, 105), Color.argb(glowAlpha / 3, 74, 224, 105), Color.TRANSPARENT),
-                    floatArrayOf(0f, .58f, 1f), Shader.TileMode.CLAMP)
-                canvas.drawRoundRect(RectF(rect.left - itemWidth * .08f, rect.top - itemHeight * .22f,
-                    rect.right + itemWidth * .08f, rect.bottom + itemHeight * .22f), itemHeight, itemHeight, wheelGlow)
-                wheelGlow.shader = null
-            }
-            wheelItem.color = if (selected) Color.argb(245, 17, 91, 55) else Color.argb(alpha, 31, 54, 62)
+            val alpha = (220 - depth * 38).toInt().coerceAtLeast(90)
+            // Solid fill and a crisp outline for the centred item, no glow.
+            wheelItem.color = blend(Color.argb(alpha, 22, 38, 74), Color.argb(255, 18, 69, 110), focus)
             canvas.drawRoundRect(rect, itemHeight * .5f, itemHeight * .5f, wheelItem)
-            wheelEdge.color = if (selected) Color.argb(245, 74, 224, 146) else Color.argb(alpha / 2, 103, 153, 160)
+            wheelEdge.color = blend(Color.argb(alpha / 2, 31, 74, 151), Color.argb(245, 39, 211, 245), focus)
             canvas.drawRoundRect(rect, itemHeight * .5f, itemHeight * .5f, wheelEdge)
             val iconX = rect.left + 16f * density * scale
-            iconBadge.color = if (selected) Color.argb(100, 43, 190, 75) else Color.argb(alpha / 4, 156, 183, 207)
+            iconBadge.color = blend(Color.argb(alpha / 4, 156, 183, 207), Color.argb(100, 39, 211, 245), focus)
             canvas.drawCircle(iconX, cy, 8f * density * scale, iconBadge)
-            val iconColor = if (selected) Color.rgb(159, 255, 218) else Color.rgb(183, 210, 228)
-            drawInputIcon(canvas, item.input, iconX, cy, iconColor)
-            wheelLabel.color = if (selected) Color.WHITE else Color.argb(alpha, 225, 233, 240)
-            wheelLabel.textSize = (if (selected) 11.5f else 10.5f) * density * scale
-            val label = item.label
+            drawInputIcon(canvas, item.input, iconX, cy, blend(Color.rgb(183, 210, 228), Color.rgb(214, 246, 255), focus))
+            wheelLabel.color = blend(Color.argb(alpha, 225, 233, 240), Color.WHITE, focus)
+            wheelLabel.textSize = (12f + focus) * density * scale
             val baseline = cy - (wheelLabel.ascent() + wheelLabel.descent()) / 2f
-            canvas.drawText(label, rect.left + 29f * density * scale, baseline, wheelLabel)
+            canvas.drawText(item.label, rect.left + 29f * density * scale, baseline, wheelLabel)
         }
         canvas.restoreToCount(clipSave)
     }
 
+    private fun blend(from: Int, to: Int, t: Float): Int {
+        fun mix(a: Int, b: Int) = (a + (b - a) * t).toInt()
+        return Color.argb(mix(Color.alpha(from), Color.alpha(to)), mix(Color.red(from), Color.red(to)),
+            mix(Color.green(from), Color.green(to)), mix(Color.blue(from), Color.blue(to)))
+    }
+
     private fun drawSelectedHighlight(canvas: Canvas, opacity: Float) {
-        val selected = calls.firstOrNull { it.input == selectedInput } ?: return
+        val selected = calls.firstOrNull { it.input == shownInput } ?: return
         val cx = imageBounds.left + imageBounds.width() * highlightX
         val cy = imageBounds.top + imageBounds.height() * highlightY
         val scale = min(imageBounds.width(), imageBounds.height())
@@ -248,7 +287,7 @@ class ControllerMappingPreview(
             else -> scale * .038f
         }
         focusFill.shader = RadialGradient(cx, cy, radius * 1.9f,
-            intArrayOf(Color.argb(115, 74, 224, 105), Color.argb(50, 74, 224, 105), Color.TRANSPARENT),
+            intArrayOf(Color.argb(115, 39, 211, 245), Color.argb(50, 39, 211, 245), Color.TRANSPARENT),
             floatArrayOf(0f, .55f, 1f), Shader.TileMode.CLAMP)
         focusFill.alpha = (255 * opacity).toInt()
         canvas.drawCircle(cx, cy, radius * 1.9f, focusFill)
@@ -276,16 +315,16 @@ class ControllerMappingPreview(
         canvas.scale(1f, .88f + .12f * opacity, imageBounds.centerX(), imageBounds.centerY())
         topControllerPaint.alpha = (255 * opacity).toInt()
         canvas.drawBitmap(source, null, imageBounds, topControllerPaint)
-        val selectedPoint = topControllerPoint(selectedInput.orEmpty())
+        val selectedPoint = topControllerPoint(shownInput.orEmpty())
         if (selectedPoint != null) {
             val cx = imageBounds.left + imageBounds.width() * topHighlightX
             val cy = imageBounds.top + imageBounds.height() * topHighlightY
-            val isBumper = selectedInput?.contains("bumper", ignoreCase = true) == true
+            val isBumper = shownInput?.contains("bumper", ignoreCase = true) == true
             val rx = imageBounds.width() * if (isBumper) .108f else .072f
             val ry = imageBounds.height() * if (isBumper) .058f else .092f
             focusFill.alpha = (255 * opacity).toInt()
             focusFill.shader = RadialGradient(cx, cy, rx * 1.6f,
-                intArrayOf(Color.argb(140, 74, 224, 105), Color.argb(45, 74, 224, 105), Color.TRANSPARENT),
+                intArrayOf(Color.argb(140, 39, 211, 245), Color.argb(45, 39, 211, 245), Color.TRANSPARENT),
                 floatArrayOf(0f, .55f, 1f), Shader.TileMode.CLAMP)
             canvas.drawCircle(cx, cy, rx * 1.6f, focusFill)
             focusFill.shader = null
@@ -358,41 +397,159 @@ class ControllerMappingPreview(
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (calls.isEmpty()) return true
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                wheelAnimator?.cancel() // a touch catches a spinning wheel
+                velocityTracker?.recycle()
+                velocityTracker = VelocityTracker.obtain().apply { addMovement(event) }
                 dragLastY = event.y
-                dragRemainder = 0f
+                dragDownY = event.y
                 dragMoved = false
+                dragging = false
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                val panelHeight = height * .91f
-                val delta = event.y - dragLastY
-                if (kotlin.math.abs(delta) > 3f * density) dragMoved = true
-                dragLastY = event.y
-                dragRemainder += delta
-                val step = (panelHeight * .115f).coerceAtLeast(1f)
-                while (dragRemainder >= step) { rotateSelection(-1); dragRemainder -= step }
-                while (dragRemainder <= -step) { rotateSelection(1); dragRemainder += step }
+                velocityTracker?.addMovement(event)
+                if (!dragMoved && kotlin.math.abs(event.y - dragDownY) > touchSlop) {
+                    dragMoved = true
+                    dragging = true
+                    liveTracking = true
+                    dragLastY = event.y
+                }
+                if (dragging) {
+                    wheelPos -= (event.y - dragLastY) / wheelStep
+                    dragLastY = event.y
+                    tickIfCrossed()
+                    trackLive()
+                    invalidate()
+                }
                 return true
             }
             MotionEvent.ACTION_UP -> {
-                val wheelInput = rowRects.entries.firstOrNull { it.value.contains(event.x, event.y) }?.key
-                val input = wheelInput ?: findControllerInput(event.x, event.y)
-                if (input != null && input in inputs) select(input)
-                else if (!dragMoved) clearSelection()
+                velocityTracker?.addMovement(event)
+                if (dragMoved) {
+                    velocityTracker?.computeCurrentVelocity(1000)
+                    fling(-(velocityTracker?.yVelocity ?: 0f) / wheelStep)
+                } else {
+                    liveTracking = false
+                    val wheelInput = rowRects.entries.firstOrNull { it.value.contains(event.x, event.y) }?.key
+                    val input = wheelInput ?: findControllerInput(event.x, event.y)
+                    if (input != null && input in inputs) select(input) else clearSelection()
+                }
+                dragging = false
+                velocityTracker?.recycle()
+                velocityTracker = null
                 performClick()
                 return true
             }
-            MotionEvent.ACTION_CANCEL -> return true
+            MotionEvent.ACTION_CANCEL -> {
+                dragging = false
+                velocityTracker?.recycle()
+                velocityTracker = null
+                fling(0f)
+                return true
+            }
         }
         return true
     }
 
-    private fun rotateSelection(delta: Int) {
+    /**
+     * Lets the wheel coast after release and slow down under friction, then come to rest exactly
+     * on an item. [itemsPerSecond] is the release speed.
+     */
+    private fun fling(itemsPerSecond: Float) {
+        val speed = itemsPerSecond.coerceIn(-MAX_SPIN_ITEMS_PER_SECOND, MAX_SPIN_ITEMS_PER_SECOND)
+        val start = wheelPos
+        val target = Math.round(start + speed * FRICTION_SECONDS).toFloat()
+        val distance = target - start
+        // Exponential slowdown, scaled so its starting speed matches the release speed.
+        val curve = 1f - kotlin.math.exp(-FRICTION_CURVE)
+        val durationMs = if (kotlin.math.abs(speed) < .5f || distance * speed <= 0f) SETTLE_MS
+        else (distance * FRICTION_CURVE / (speed * curve) * 1000f).toLong().coerceIn(SETTLE_MS, MAX_SPIN_MS)
+        wheelAnimator?.cancel()
+        wheelAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = durationMs
+            interpolator = android.animation.TimeInterpolator { t -> (1f - kotlin.math.exp(-FRICTION_CURVE * t)) / curve }
+            liveTracking = true
+            addUpdateListener {
+                wheelPos = start + distance * (it.animatedValue as Float)
+                tickIfCrossed()
+                trackLive()
+                invalidate()
+            }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                private var cancelled = false
+                override fun onAnimationCancel(animation: android.animation.Animator) { cancelled = true }
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    if (cancelled) return
+                    wheelPos = target
+                    trackLive()
+                    liveTracking = false
+                    select(calls[Math.floorMod(target.toInt(), calls.size)].input, animateWheel = false)
+                }
+            })
+            start()
+        }
+    }
+
+    /**
+     * Moves the picture highlight in step with the wheel: between two inputs it sits between
+     * their positions on the controller, so it glides rather than jumping.
+     */
+    private fun trackLive() {
         if (calls.isEmpty()) return
-        val index = calls.indexOfFirst { it.input == selectedInput }.coerceAtLeast(0)
-        select(calls[(index + delta + calls.size) % calls.size].input)
+        val base = kotlin.math.floor(wheelPos).toInt()
+        val t = wheelPos - base
+        val a = calls[Math.floorMod(base, calls.size)]
+        val b = calls[Math.floorMod(base + 1, calls.size)]
+        highlightAnimator?.cancel()
+        highlightX = a.x + (b.x - a.x) * t
+        highlightY = a.y + (b.y - a.y) * t
+        val topA = topControllerPoint(a.input)
+        val topB = topControllerPoint(b.input)
+        if (topA != null && topB != null) {
+            topHighlightX = topA.first + (topB.first - topA.first) * t
+            topHighlightY = topA.second + (topB.second - topA.second) * t
+        } else (if (t < .5f) topA ?: topB else topB ?: topA)?.let {
+            topHighlightX = it.first
+            topHighlightY = it.second
+        }
+        val nearest = calls[Math.floorMod(Math.round(wheelPos), calls.size)].input
+        if (nearest != liveInput) {
+            liveInput = nearest
+            animateControllerView(nearest) // flips to the shoulder view for triggers and bumpers
+        }
+    }
+
+    /** A soft tick each time an item passes the centre, like a detented scroll wheel. */
+    private fun tickIfCrossed() {
+        val index = Math.round(wheelPos)
+        if (index == lastTickIndex) return
+        lastTickIndex = index
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - lastTickTime >= MIN_TICK_GAP_MS) {
+            lastTickTime = now
+            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        }
+    }
+
+    private fun animateWheelTo(index: Int) {
+        if (index < 0 || calls.isEmpty()) return
+        val current = Math.round(wheelPos)
+        var delta = index - Math.floorMod(current, calls.size)
+        if (delta > calls.size / 2) delta -= calls.size
+        if (delta < -calls.size / 2) delta += calls.size
+        val start = wheelPos
+        val target = (current + delta).toFloat()
+        if (start == target) return
+        wheelAnimator?.cancel()
+        wheelAnimator = ValueAnimator.ofFloat(start, target).apply {
+            duration = SETTLE_MS + 40L * kotlin.math.abs(delta).coerceAtMost(6)
+            interpolator = DecelerateInterpolator(1.5f)
+            addUpdateListener { wheelPos = it.animatedValue as Float; invalidate() }
+            start()
+        }
     }
 
     private fun findControllerInput(x: Float, y: Float): String? {
@@ -428,22 +585,17 @@ class ControllerMappingPreview(
             ?.first?.input
     }
 
-    private fun select(input: String) {
-        val oldIndex = calls.indexOfFirst { it.input == selectedInput }
+    private fun select(input: String, animateWheel: Boolean = true) {
         val newIndex = calls.indexOfFirst { it.input == input }
         if (newIndex < 0) return
         val changed = input != selectedInput
-        if (changed) playSoundEffect(SoundEffectConstants.CLICK)
+        if (changed && animateWheel) playSoundEffect(SoundEffectConstants.CLICK)
         if (changed) {
             animateHighlight(input)
             animateControllerView(input)
         }
-        var phase = if (oldIndex < 0) 0 else newIndex - oldIndex
-        if (phase > calls.size / 2) phase -= calls.size
-        if (phase < -calls.size / 2) phase += calls.size
         selectedInput = input
         onInputSelected(input)
-        wheelAnimator?.cancel()
         pillAnimator?.cancel()
         pillExpansion = .25f
         pillAnimator = ValueAnimator.ofFloat(.25f, 1f).apply {
@@ -452,17 +604,7 @@ class ControllerMappingPreview(
             addUpdateListener { pillExpansion = it.animatedValue as Float; invalidate() }
             start()
         }
-        if (phase != 0) {
-            wheelPhase = (wheelPhase + phase.toFloat()).coerceIn(-.9f, .9f)
-            wheelAnimator = ValueAnimator.ofFloat(wheelPhase, 0f).apply {
-                duration = 275L
-                interpolator = DecelerateInterpolator(1.5f)
-                addUpdateListener { wheelPhase = it.animatedValue as Float; invalidate() }
-                start()
-            }
-        } else {
-            wheelPhase = 0f
-        }
+        if (animateWheel) animateWheelTo(newIndex)
         invalidate()
     }
 
@@ -470,8 +612,6 @@ class ControllerMappingPreview(
         if (selectedInput == null) return
         selectedInput = null
         animateControllerView("")
-        wheelAnimator?.cancel()
-        wheelPhase = 0f
         pillAnimator?.cancel()
         pillExpansion = 1f
         onInputSelected(null)
@@ -525,5 +665,20 @@ class ControllerMappingPreview(
     override fun performClick(): Boolean {
         super.performClick()
         return true
+    }
+
+    private companion object {
+        // Same levels as the app theme: page, card, outline.
+        val PAGE_COLOR = Color.rgb(5, 11, 26)
+        val CARD_COLOR = Color.rgb(14, 26, 51)
+        val OUTLINE_COLOR = Color.rgb(42, 63, 102)
+
+        /** How long the wheel keeps coasting; higher feels slipperier. */
+        const val FRICTION_SECONDS = .32f
+        const val FRICTION_CURVE = 4f
+        const val MAX_SPIN_ITEMS_PER_SECOND = 45f
+        const val SETTLE_MS = 220L
+        const val MAX_SPIN_MS = 1_800L
+        const val MIN_TICK_GAP_MS = 28L
     }
 }

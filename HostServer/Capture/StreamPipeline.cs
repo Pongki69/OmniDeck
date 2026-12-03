@@ -14,7 +14,7 @@ public sealed class StreamPipeline : IDisposable
     private volatile MediaSender? _sender;
     private SessionInfo? _active;
 
-    public StreamPipeline(string ffmpeg, GpuEncoder encoder, int output, AudioCapture? audio)
+    public StreamPipeline(string ffmpeg, GpuEncoder encoder, int output, AudioSource? audio)
     {
         _ffmpeg = ffmpeg;
         _encoder = encoder;
@@ -31,7 +31,7 @@ public sealed class StreamPipeline : IDisposable
             var p = session.Parameters;
             var sender = new MediaSender(session, p.Fps, keys);
             var cts = new CancellationTokenSource();
-            var encoder = new ScreenEncoder(new CaptureSettings(_ffmpeg, _encoder, p.Codec, _output, p.Width, p.Height, p.Fps, p.BitrateMbps));
+            var encoder = new ScreenEncoder(new CaptureSettings(_ffmpeg, _encoder, p.Codec, _output, p.Width, p.Height, p.Fps, p.BitrateMbps, p.Profile));
 
             _sender = sender;
             _cts = cts;

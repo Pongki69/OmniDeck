@@ -131,6 +131,12 @@ class TouchHudOverlay(
 
     /** Long-pressing the HUD button asks the host screen to show live layout tools. */
     var onLayoutEditRequested: (() -> Unit)? = null
+
+    /** The Mouse button was tapped but the PC hasn't allowed mouse and keyboard from the phone. */
+    var onRemoteInputUnavailable: (() -> Unit)? = null
+
+    /** Tapping the Edit layout button asks the host screen to open the full layout editor. */
+    var onFullEditorRequested: (() -> Unit)? = null
     var onPreviewScreenScaleChanged: ((Int) -> Unit)? = null
 
     /** Applies to the next camera movement. Call on the UI thread. */
@@ -211,6 +217,14 @@ class TouchHudOverlay(
         postDelayed(hideHudToggle, HUD_ICON_VISIBLE_MS)
     }
 
+    /** Hides every touch control except the HUD button, the same as tapping it. */
+    fun setTouchControlsHidden(hidden: Boolean) {
+        if (editModeEnabled || hudHidden == hidden) return
+        hudHidden = hidden
+        showHudToggleTemporarily()
+        invalidate()
+    }
+
     fun setPreviewScene(scene: HudPreviewScene) {
         previewScene = scene
         invalidate()
@@ -266,7 +280,7 @@ class TouchHudOverlay(
         strokeCap = Paint.Cap.ROUND
     }
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(alpha(210), 255, 255, 255)
+        color = Color.argb(alpha(LABEL_ALPHA), 255, 255, 255)
         textAlign = Paint.Align.CENTER
         textSize = 14f * density
     }
@@ -338,12 +352,9 @@ class TouchHudOverlay(
     private fun place(c: Control) {
         c.radius = c.spec.radiusDp * c.place.scale * density
         if (width <= 0 || height <= 0) return
-        if (c.spec.id == "more" && c.place.anchorLocked && !editModeEnabled) {
-            c.place.fx = if (c.place.fx < .5f) .07f else .93f
-            c.place.fy = c.place.fy.coerceIn(.12f, .88f)
-        }
-        val marginX = ((c.radius * RESIZE_HANDLE_OFFSET + RESIZE_HANDLE_RADIUS_DP * density) / width).coerceAtMost(.45f)
-        val marginY = ((c.radius * RESIZE_HANDLE_OFFSET + RESIZE_HANDLE_RADIUS_DP * density) / height).coerceAtMost(.45f)
+        // Any button can go anywhere, right up to the screen edge, as long as all of it stays on screen.
+        val marginX = (c.radius / width).coerceAtMost(.45f)
+        val marginY = (c.radius / height).coerceAtMost(.45f)
         c.place.fx = c.place.fx.coerceIn(marginX, 1f - marginX)
         c.place.fy = c.place.fy.coerceIn(marginY, 1f - marginY)
         c.cx = c.place.fx * width
@@ -404,8 +415,9 @@ class TouchHudOverlay(
         hudHidden && c.spec.id != "hud" -> false
         c.spec.kind == ControlKind.RIGHT_STICK -> !touchDragCameraEnabled
         c.spec.kind == ControlKind.GROUP_TOGGLE -> true
-        c.place.drawerId != null || c.place.inMore -> (editModeEnabled || (expandedDrawerId == (c.place.drawerId ?: "more") && menuExpansion > .02f)) && (editModeEnabled || touchpadAvailable || (c.spec.kind != ControlKind.TOUCHPAD_TOGGLE && c.spec.kind != ControlKind.KEYBOARD))
-        else -> editModeEnabled || touchpadAvailable || (c.spec.kind != ControlKind.TOUCHPAD_TOGGLE && c.spec.kind != ControlKind.KEYBOARD)
+        // Mouse and Keyboard always show; if the PC hasn't allowed them, tapping says how to.
+        c.place.drawerId != null || c.place.inMore -> editModeEnabled || (expandedDrawerId == (c.place.drawerId ?: "more") && menuExpansion > .02f)
+        else -> true
     }
 
     private fun isUsable(c: Control) = isShown(c) && c.place.visible
@@ -562,6 +574,7 @@ class TouchHudOverlay(
                     when (track.button.spec.kind) {
                         ControlKind.KEYBOARD -> onKeyboardRequested?.invoke()
                         ControlKind.CAMERA_SENSITIVITY -> onCameraSensitivityRequested?.invoke()
+                        ControlKind.LAYOUT_EDIT -> onFullEditorRequested?.invoke()
                         ControlKind.HUD_TOGGLE -> {
                             if (eventTime - track.downTime >= HUD_LONG_PRESS_MS) {
                                 hudHidden = false
@@ -571,7 +584,9 @@ class TouchHudOverlay(
                         }
                         else -> Unit
                     }
-                    (track.button.place.drawerId ?: if (track.button.place.inMore) "more" else null)?.let { animateDrawer(false, it) }
+                    (track.button.place.drawerId ?: if (track.button.place.inMore) "more" else null)?.let { drawerId ->
+                        if (layout.placement(drawerId).autoCollapse) animateDrawer(false, drawerId)
+                    }
                 }
                 invalidate()
             }
@@ -609,11 +624,11 @@ class TouchHudOverlay(
             ControlKind.GROUP_TOGGLE -> animateDrawer(!(drawerOpen && expandedDrawerId == b.spec.id), b.spec.id)
             ControlKind.HUD_TOGGLE -> Unit
             ControlKind.RIGHT_STICK -> Unit
-            ControlKind.TOUCHPAD_TOGGLE -> touchpadMode = !touchpadMode
+            ControlKind.TOUCHPAD_TOGGLE -> if (touchpadAvailable) touchpadMode = !touchpadMode else onRemoteInputUnavailable?.invoke()
             ControlKind.LEFT_TRIGGER -> synchronized(this) { leftTrigger = 255 }
             ControlKind.RIGHT_TRIGGER -> synchronized(this) { rightTrigger = 255 }
             ControlKind.BIT -> synchronized(this) { buttonsMask = buttonsMask or b.spec.bit }
-            ControlKind.KEYBOARD, ControlKind.CAMERA_SENSITIVITY, ControlKind.STICK -> Unit
+            ControlKind.KEYBOARD, ControlKind.CAMERA_SENSITIVITY, ControlKind.STICK, ControlKind.LAYOUT_EDIT -> Unit
         }
     }
 
@@ -627,7 +642,7 @@ class TouchHudOverlay(
             ControlKind.LEFT_TRIGGER -> synchronized(this) { leftTrigger = 0 }
             ControlKind.RIGHT_TRIGGER -> synchronized(this) { rightTrigger = 0 }
             ControlKind.BIT -> synchronized(this) { buttonsMask = buttonsMask and b.spec.bit.inv() }
-            ControlKind.TOUCHPAD_TOGGLE, ControlKind.KEYBOARD, ControlKind.CAMERA_SENSITIVITY, ControlKind.STICK -> Unit
+            ControlKind.TOUCHPAD_TOGGLE, ControlKind.KEYBOARD, ControlKind.CAMERA_SENSITIVITY, ControlKind.STICK, ControlKind.LAYOUT_EDIT -> Unit
         }
     }
 
@@ -692,13 +707,6 @@ class TouchHudOverlay(
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                if (e.actionMasked == MotionEvent.ACTION_UP && selected?.spec?.id == "more" && selected?.place?.anchorLocked == true) {
-                    selected?.place?.apply {
-                        fx = if (fx < .5f) .07f else .93f
-                        fy = fy.coerceIn(.12f, .88f)
-                    }
-                    placeControls()
-                }
                 resizeGesture = false
                 screenResizeGesture = false
             }
@@ -910,7 +918,21 @@ class TouchHudOverlay(
             if (b === selected) canvas.drawCircle(b.cx, b.cy, b.radius, selectionRing)
             else drawRing(canvas, b.cx, b.cy, b.radius, b.place.opacity)
             if (editModeEnabled && b === selected) drawResizeHandles(canvas, b)
-            val label = if (b.spec.kind == ControlKind.GROUP_TOGGLE) "" else b.place.customLabel ?: b.spec.label
+            val label = when {
+                b.spec.kind == ControlKind.GROUP_TOGGLE -> ""
+                b.place.customLabel != null -> b.place.customLabel!!
+                b.spec.kind in ICON_ONLY_KINDS || b.spec.id == "guide" -> "" // drawn as an icon below
+                else -> b.spec.label
+            }
+            val preset = when {
+                b.place.iconPreset != "default" -> b.place.iconPreset
+                b.spec.kind == ControlKind.TOUCHPAD_TOGGLE -> "mouse"
+                b.spec.kind == ControlKind.KEYBOARD -> "keyboard"
+                b.spec.kind == ControlKind.LAYOUT_EDIT -> "edit"
+                b.spec.kind == ControlKind.CAMERA_SENSITIVITY -> "sens"
+                b.spec.id == "guide" -> "guide"
+                else -> "default"
+            }
             val drawerId = b.place.drawerId ?: if (b.place.inMore) "more" else null
             val expansionAlpha = if (drawerId != null) menuExpansion.coerceIn(0f, 1f) else 1f
             if (label.isNotBlank()) {
@@ -920,8 +942,8 @@ class TouchHudOverlay(
                 canvas.restore()
             } else if (b.place.customSvg != null) {
                 drawCustomSvg(canvas, b.place.customSvg!!, b, expansionAlpha * b.place.opacity / 100f)
-            } else if (b.place.iconPreset != "default") {
-                drawPresetIcon(canvas, b, b.place.iconPreset, expansionAlpha * b.place.opacity / 100f)
+            } else if (preset != "default") {
+                drawPresetIcon(canvas, b, preset, expansionAlpha * b.place.opacity / 100f)
             }
         }
 
@@ -991,12 +1013,15 @@ class TouchHudOverlay(
     }
 
     private fun drawPresetIcon(canvas: Canvas, control: Control, preset: String, opacity: Float) {
-        val size = control.radius * .58f
+        // The icon is drawn in a 24-unit box centred on the button.
+        val size = control.radius * if (preset in LARGE_ICONS) 1.05f else .62f
         val s = size / 24f
         val save = canvas.save()
-        canvas.translate(control.cx - size, control.cy - size)
+        canvas.translate(control.cx - size / 2f, control.cy - size / 2f)
         canvas.scale(s, s)
-        iconPaint.alpha = (245 * opacity).toInt()
+        // Same white as the text labels. Set every time: the HUD eye icon leaves this paint dark.
+        iconPaint.color = Color.WHITE
+        iconPaint.alpha = (LABEL_ALPHA * opacity).toInt().coerceIn(0, 255)
         iconPaint.strokeWidth = 2f
         iconPaint.style = Paint.Style.STROKE
         when (preset) {
@@ -1027,9 +1052,58 @@ class TouchHudOverlay(
                 canvas.drawCircle(16f, 10f, 1f, iconPaint); canvas.drawCircle(19f, 13f, 1f, iconPaint)
             }
             "keyboard" -> {
-                canvas.drawRoundRect(RectF(2f, 5f, 22f, 19f), 2f, 2f, iconPaint)
-                for (y in listOf(9f, 13f)) for (x in listOf(6f, 10f, 14f, 18f)) canvas.drawCircle(x, y, .6f, iconPaint)
-                canvas.drawLine(7f, 16f, 17f, 16f, iconPaint)
+                // Cable, body, two staggered rows of keys and a space bar.
+                iconPaint.strokeWidth = 1.6f
+                canvas.drawPath(Path().apply { moveTo(12f, 7f); cubicTo(12f, 4.2f, 8.5f, 5.2f, 8.5f, 2f) }, iconPaint)
+                canvas.drawRoundRect(RectF(1.8f, 7f, 22.2f, 21f), 2.6f, 2.6f, iconPaint)
+                iconPaint.style = Paint.Style.FILL
+                for (i in 0..5) canvas.drawRoundRect(RectF(4f + i * 2.8f, 10f, 5.9f + i * 2.8f, 11.9f), .5f, .5f, iconPaint)
+                for (i in 0..4) canvas.drawRoundRect(RectF(5.4f + i * 2.8f, 13.3f, 7.3f + i * 2.8f, 15.2f), .5f, .5f, iconPaint)
+                canvas.drawRoundRect(RectF(7f, 16.8f, 17f, 18.5f), .8f, .8f, iconPaint)
+                canvas.drawRoundRect(RectF(4f, 16.8f, 5.9f, 18.5f), .5f, .5f, iconPaint)
+                canvas.drawRoundRect(RectF(18.1f, 16.8f, 20f, 18.5f), .5f, .5f, iconPaint)
+            }
+            "mouse" -> {
+                // Body split into two buttons, with a scroll wheel between them.
+                iconPaint.strokeWidth = 1.7f
+                canvas.drawRoundRect(RectF(6.2f, 2f, 17.8f, 22f), 5.8f, 5.8f, iconPaint)
+                canvas.drawLine(6.4f, 10f, 17.6f, 10f, iconPaint)
+                canvas.drawLine(12f, 2.2f, 12f, 4.4f, iconPaint)
+                canvas.drawLine(12f, 8f, 12f, 10f, iconPaint)
+                iconPaint.style = Paint.Style.FILL
+                canvas.drawRoundRect(RectF(11.1f, 4.9f, 12.9f, 7.5f), .9f, .9f, iconPaint)
+            }
+            "guide" -> {
+                // Xbox-style sphere with a sweeping X, like the Guide button on a real controller.
+                iconPaint.strokeWidth = 1.6f
+                canvas.drawCircle(12f, 12f, 10f, iconPaint)
+                iconPaint.strokeWidth = 2.3f
+                canvas.drawPath(Path().apply { moveTo(6.6f, 4.6f); cubicTo(10.5f, 8.4f, 14.2f, 13.6f, 17.6f, 19.6f) }, iconPaint)
+                canvas.drawPath(Path().apply { moveTo(17.4f, 4.6f); cubicTo(13.5f, 8.4f, 9.8f, 13.6f, 6.4f, 19.6f) }, iconPaint)
+            }
+            "sens" -> {
+                // Dial with tick marks and a needle: how sensitive the camera is.
+                iconPaint.strokeWidth = 1.7f
+                canvas.drawArc(RectF(2.5f, 5f, 21.5f, 24f), 180f, 180f, false, iconPaint)
+                for (angle in listOf(200.0, 235.0, 270.0, 305.0, 340.0)) {
+                    val r = Math.toRadians(angle)
+                    canvas.drawLine((12 + 7.2 * kotlin.math.cos(r)).toFloat(), (14.5 + 7.2 * kotlin.math.sin(r)).toFloat(),
+                        (12 + 9.5 * kotlin.math.cos(r)).toFloat(), (14.5 + 9.5 * kotlin.math.sin(r)).toFloat(), iconPaint)
+                }
+                iconPaint.strokeWidth = 2f
+                canvas.drawLine(12f, 14.5f, 16.6f, 8.6f, iconPaint)
+                iconPaint.style = Paint.Style.FILL
+                canvas.drawCircle(12f, 14.5f, 1.9f, iconPaint)
+                canvas.drawRect(4f, 19.5f, 20f, 20.5f, iconPaint)
+            }
+            "edit" -> {
+                // Pencil over a short line.
+                iconPaint.strokeWidth = 1.7f
+                canvas.drawPath(Path().apply {
+                    moveTo(4f, 20f); lineTo(4.8f, 16.2f); lineTo(15.6f, 5.4f); lineTo(18.6f, 8.4f); lineTo(7.8f, 19.2f); close()
+                }, iconPaint)
+                canvas.drawLine(13.6f, 7.4f, 16.6f, 10.4f, iconPaint)
+                canvas.drawLine(13f, 21f, 20f, 21f, iconPaint)
             }
             "back" -> { canvas.drawLine(20f, 12f, 4f, 12f, iconPaint); canvas.drawLine(4f, 12f, 11f, 5f, iconPaint); canvas.drawLine(4f, 12f, 11f, 19f, iconPaint) }
             "camera" -> { canvas.drawRoundRect(RectF(3f, 7f, 21f, 19f), 2f, 2f, iconPaint); canvas.drawCircle(12f, 13f, 4f, iconPaint); canvas.drawLine(7f, 7f, 9f, 4f, iconPaint) }
@@ -1088,7 +1162,7 @@ class TouchHudOverlay(
             text.color = Color.argb(170, 215, 224, 239)
             canvas.drawText("XBOX LAYOUT  ·  DRAG TO POSITION", width / 2f, height * .085f, text)
             text.textSize = 14f * density
-            text.color = Color.argb(alpha(210), 255, 255, 255)
+            text.color = Color.argb(alpha(LABEL_ALPHA), 255, 255, 255)
             return
         }
         if (controllerGradientWidth != width || controllerGradientHeight != height) {
@@ -1125,7 +1199,7 @@ class TouchHudOverlay(
         text.color = Color.argb(135, 215, 224, 239)
         canvas.drawText("XBOX LAYOUT  ·  DRAG TO POSITION", width / 2f, height * .085f, text)
         text.textSize = 14f * density
-        text.color = Color.argb(alpha(210), 255, 255, 255)
+        text.color = Color.argb(alpha(LABEL_ALPHA), 255, 255, 255)
     }
 
     private fun drawGameScreenPreview(canvas: Canvas) {
@@ -1185,7 +1259,7 @@ class TouchHudOverlay(
             tag.centerY() - (text.ascent() + text.descent()) / 2f, text)
         text.textAlign = Paint.Align.CENTER
         text.textSize = 14f * density
-        text.color = Color.argb(alpha(210), 255, 255, 255)
+        text.color = Color.argb(alpha(LABEL_ALPHA), 255, 255, 255)
     }
 
     private fun gameScreenBounds(): RectF {
@@ -1311,5 +1385,8 @@ class TouchHudOverlay(
         const val HUD_ICON_FADE_MS = 350L
         const val MOUSE_SENSITIVITY = 1.8f
         const val MAX_CUSTOM_IMAGE_EDGE = 512
+        const val LABEL_ALPHA = 210
+        val ICON_ONLY_KINDS = setOf(ControlKind.TOUCHPAD_TOGGLE, ControlKind.KEYBOARD, ControlKind.LAYOUT_EDIT, ControlKind.CAMERA_SENSITIVITY)
+        val LARGE_ICONS = setOf("mouse", "keyboard", "edit", "guide", "sens")
     }
 }

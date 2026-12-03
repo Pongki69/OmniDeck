@@ -43,6 +43,13 @@ public class ProtocolTests
         Assert.Equal(new Protocol.Hello(123456, 41000, 41001, 1080, 60, 30, Protocol.CodecHevc), Protocol.ReadHello(d));
     }
 
+    [Fact]
+    public void Bitrate_above_255_uses_the_high_byte()
+    {
+        var d = Hex("4F44010140E2010028A029A038043C2C02000100"); // 0x012C = 300 Mbps
+        Assert.Equal(300, Protocol.ReadHello(d).BitrateMbps);
+    }
+
     [Theory]
     [InlineData(false, 0)]
     [InlineData(true, 1)]
@@ -416,6 +423,20 @@ public class SessionTests
     }
 
     [Fact]
+    public void Ping_is_answered_only_for_the_connected_phone()
+    {
+        var s = new SessionManager(new RecordingPad(), Pin, Params);
+        uint token = Connect(s);
+        var ping = new byte[Protocol.PingSize];
+        Protocol.WriteHeader(ping, Protocol.TypePing);
+        BinaryPrimitives.WriteUInt32LittleEndian(ping.AsSpan(4), token);
+        BinaryPrimitives.WriteUInt32LittleEndian(ping.AsSpan(8), 42);
+
+        Assert.Equal(Protocol.BuildPong(42), s.HandleDatagram(ping, Phone, 1));
+        Assert.Null(s.HandleDatagram(ping, new IPEndPoint(IPAddress.Parse("192.168.1.99"), 40000), 1));
+    }
+
+    [Fact]
     public void Resent_keyboard_message_is_typed_once_and_acknowledged_each_time()
     {
         var pad = new RecordingPad();
@@ -547,7 +568,7 @@ public class StreamNegotiatorTests
 {
     private static readonly StreamDefaults D = new(VideoCodec.H264, 1080, 60, 30, 2560, 1440, HevcAvailable: true, 48000, MouseEnabled: false);
 
-    private static Protocol.Hello Req(ushort maxHeight = 0, byte fps = 0, byte bitrate = 0, byte codec = 0) => new(1, 2, 3, maxHeight, fps, bitrate, codec);
+    private static Protocol.Hello Req(ushort maxHeight = 0, byte fps = 0, ushort bitrate = 0, byte codec = 0) => new(1, 2, 3, maxHeight, fps, bitrate, codec);
 
     [Fact]
     public void Zero_means_host_defaults()
@@ -588,8 +609,8 @@ public class StreamNegotiatorTests
     [Fact]
     public void Out_of_range_requests_are_clamped()
     {
-        var p = StreamNegotiator.Negotiate(Req(100, 255, 255), D);
-        Assert.Equal((640, 360, 120, 150), (p.Width, p.Height, p.Fps, p.BitrateMbps));
+        var p = StreamNegotiator.Negotiate(Req(100, 255, 1000), D);
+        Assert.Equal((640, 360, 144, 300), (p.Width, p.Height, p.Fps, p.BitrateMbps));
     }
 
     [Fact]
@@ -598,6 +619,25 @@ public class StreamNegotiatorTests
         var p = StreamNegotiator.Negotiate(Req(codec: Protocol.CodecHevc), D with { HevcAvailable = false });
         Assert.Equal(VideoCodec.H264, p.Codec);
     }
+
+    [Theory]
+    [InlineData(true, true, VideoCodec.Av1)]
+    [InlineData(false, true, VideoCodec.Hevc)]
+    [InlineData(false, false, VideoCodec.H264)]
+    public void Av1_falls_back_to_the_best_codec_the_gpu_has(bool av1, bool hevc, VideoCodec expected)
+    {
+        var p = StreamNegotiator.Negotiate(Req(codec: Protocol.CodecAv1), D with { Av1Available = av1, HevcAvailable = hevc });
+        Assert.Equal(expected, p.Codec);
+        Assert.Equal(VideoCodec.Av1, p.RequestedCodec);
+    }
+
+    [Theory]
+    [InlineData(0, LatencyProfile.Balanced)]
+    [InlineData(1, LatencyProfile.UltraLow)]
+    [InlineData(2, LatencyProfile.HighQuality)]
+    [InlineData(9, LatencyProfile.Balanced)]
+    public void Streaming_mode_comes_from_the_phone(byte wire, LatencyProfile expected) =>
+        Assert.Equal(expected, StreamNegotiator.Negotiate(Req() with { Profile = wire }, D).Profile);
 }
 
 public class MouseEdgeTests
@@ -732,6 +772,127 @@ public class RtpDepacketizerTests
         var sr = new byte[28]; sr[0] = 0x80; sr[1] = 200;
         Assert.False(r.Push(sr, out _, out _));
     }
+
+    // AV1: aggregation header bits are Z(0x80) Y(0x40) W(0x30) N(0x08). OBU type 1 = sequence header, 6 = frame.
+
+    [Fact]
+    public void Av1_obu_gets_a_size_field_and_a_temporal_delimiter()
+    {
+        var r = new RtpDepacketizer(VideoCodec.Av1);
+        Assert.True(r.Push(Rtp(1, true, 0x18, 0x08, 0x01, 0x02), out var f, out bool key)); // W=1, N, sequence header
+        Assert.True(key);
+        Assert.Equal(new byte[] { 0x12, 0x00, 0x0A, 0x02, 0x01, 0x02 }, f.ToArray());
+    }
+
+    [Fact]
+    public void Av1_obu_split_across_packets_is_joined()
+    {
+        var r = new RtpDepacketizer(VideoCodec.Av1);
+        Assert.False(r.Push(Rtp(1, false, 0x50, 0x30, 0xAA), out _, out _)); // Y, W=1: frame OBU starts
+        Assert.True(r.Push(Rtp(2, true, 0x90, 0xBB), out var f, out bool key)); // Z, W=1: and ends
+        Assert.False(key);
+        Assert.Equal(new byte[] { 0x12, 0x00, 0x32, 0x02, 0xAA, 0xBB }, f.ToArray());
+    }
+
+    [Fact]
+    public void Av1_length_prefixed_elements_are_all_kept()
+    {
+        var r = new RtpDepacketizer(VideoCodec.Av1);
+        // W=0: every element has a length. A sequence header (2 bytes) then a frame (2 bytes).
+        Assert.True(r.Push(Rtp(1, true, 0x00, 0x02, 0x08, 0x05, 0x02, 0x30, 0x06), out var f, out bool key));
+        Assert.True(key);
+        Assert.Equal(new byte[] { 0x12, 0x00, 0x0A, 0x01, 0x05, 0x32, 0x01, 0x06 }, f.ToArray());
+    }
+
+    [Fact]
+    public void Av1_missing_first_fragment_drops_the_frame()
+    {
+        var r = new RtpDepacketizer(VideoCodec.Av1);
+        Assert.False(r.Push(Rtp(1, true, 0x90, 0xBB), out _, out _)); // continuation with nothing before it
+        Assert.True(r.Push(Rtp(2, true, 0x10, 0x30, 0x01), out _, out _)); // next frame is fine
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(127)]
+    [InlineData(128)]
+    [InlineData(300_000)]
+    public void Leb128_round_trips(int value)
+    {
+        Span<byte> d = stackalloc byte[8];
+        int n = RtpDepacketizer.WriteLeb128(d, value);
+        Assert.True(RtpDepacketizer.TryReadLeb128(d[..n], out int back, out int used));
+        Assert.Equal((value, n), (back, used));
+    }
+
+    /// <summary>
+    /// End to end with FFmpeg's software AV1 encoder: its real RTP output, split into small packets,
+    /// must rebuild into a stream FFmpeg decodes without errors. Skipped when FFmpeg isn't in .tools.
+    /// </summary>
+    [Fact]
+    public void Real_av1_rtp_from_ffmpeg_rebuilds_into_a_decodable_stream()
+    {
+        string? ffmpeg = null;
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null && ffmpeg == null; dir = dir.Parent)
+        {
+            string candidate = Path.Combine(dir.FullName, ".tools", "ffmpeg", "bin", "ffmpeg.exe");
+            if (File.Exists(candidate)) ffmpeg = candidate;
+        }
+        if (ffmpeg == null) return;
+
+        using var socket = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork,
+            System.Net.Sockets.SocketType.Dgram, System.Net.Sockets.ProtocolType.Udp) { ReceiveBufferSize = 8 << 20, ReceiveTimeout = 4000 };
+        socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        int port = ((IPEndPoint)socket.LocalEndPoint!).Port;
+
+        var encode = new System.Diagnostics.ProcessStartInfo(ffmpeg) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true };
+        foreach (var a in new[] { "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=30", "-frames:v", "30",
+                     "-c:v", "libsvtav1", "-preset", "12", "-g", "15", "-strict", "experimental", "-payload_type", "96",
+                     "-f", "rtp", $"udp://127.0.0.1:{port}?pkt_size=500" })
+            encode.ArgumentList.Add(a);
+
+        var frames = new List<byte[]>();
+        var depacketizer = new RtpDepacketizer(VideoCodec.Av1);
+        using (var process = System.Diagnostics.Process.Start(encode)!)
+        {
+            var buffer = new byte[4096];
+            try
+            {
+                while (true)
+                {
+                    int n = socket.Receive(buffer);
+                    if (depacketizer.Push(buffer.AsSpan(0, n), out var frame, out _)) frames.Add(frame.ToArray());
+                    if (process.HasExited) socket.ReceiveTimeout = 500;
+                }
+            }
+            catch (System.Net.Sockets.SocketException) { /* stream finished */ }
+            process.WaitForExit(10_000);
+        }
+
+        Assert.True(frames.Count >= 28, $"only {frames.Count} frames rebuilt");
+        Assert.Equal(0, depacketizer.DroppedFrames);
+
+        string obuFile = Path.Combine(Path.GetTempPath(), $"omnideck-av1-{Guid.NewGuid():N}.obu");
+        try
+        {
+            File.WriteAllBytes(obuFile, frames.SelectMany(f => f).ToArray());
+            var decode = new System.Diagnostics.ProcessStartInfo(ffmpeg) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true, RedirectStandardOutput = true };
+            foreach (var a in new[] { "-hide_banner", "-loglevel", "error", "-f", "obu", "-i", obuFile, "-f", "framemd5", "-" })
+                decode.ArgumentList.Add(a);
+            using var process = System.Diagnostics.Process.Start(decode)!;
+            var output = process.StandardOutput.ReadToEndAsync();
+            string errors = process.StandardError.ReadToEnd();
+            process.WaitForExit(20_000);
+            int decoded = output.Result.Split('\n').Count(l => l.Length > 0 && l[0] != '#');
+
+            Assert.Equal("", errors.Trim());
+            Assert.Equal(frames.Count, decoded);
+        }
+        finally
+        {
+            File.Delete(obuFile);
+        }
+    }
 }
 
 public class EncoderArgsTests
@@ -741,12 +902,34 @@ public class EncoderArgsTests
     [InlineData(GpuEncoder.Nvenc, VideoCodec.Hevc, "hevc_nvenc")]
     [InlineData(GpuEncoder.Amf, VideoCodec.H264, "h264_amf")]
     [InlineData(GpuEncoder.Amf, VideoCodec.Hevc, "hevc_amf")]
+    [InlineData(GpuEncoder.Nvenc, VideoCodec.Av1, "av1_nvenc")]
+    [InlineData(GpuEncoder.Amf, VideoCodec.Av1, "av1_amf")]
     public void Vendor_encoder_is_selected_without_b_frames(GpuEncoder e, VideoCodec c, string expected)
     {
         var args = EncoderSelector.EncoderArgs(e, c, 60, 30);
         Assert.Equal(expected, args[Array.IndexOf(args, "-c:v") + 1]);
         Assert.Equal("0", args[Array.IndexOf(args, "-bf") + 1]);
         Assert.Equal("cbr", args[Array.IndexOf(args, "-rc") + 1]);
+    }
+
+    [Theory]
+    [InlineData(LatencyProfile.UltraLow, "500k", "60")]
+    [InlineData(LatencyProfile.Balanced, "1000k", "60")]
+    [InlineData(LatencyProfile.HighQuality, "2000k", "120")]
+    public void Streaming_mode_sets_buffer_and_keyframe_spacing(LatencyProfile profile, string bufsize, string gop)
+    {
+        var args = EncoderSelector.EncoderArgs(GpuEncoder.Nvenc, VideoCodec.H264, 60, 30, profile);
+        Assert.Equal(bufsize, args[Array.IndexOf(args, "-bufsize") + 1]);
+        Assert.Equal(gop, args[Array.IndexOf(args, "-g") + 1]);
+    }
+
+    [Fact]
+    public void Av1_stream_allows_ffmpegs_experimental_rtp_packetizer()
+    {
+        var args = ScreenEncoder.BuildArguments(new CaptureSettings("ffmpeg", GpuEncoder.Nvenc, VideoCodec.Av1, 0, 1920, 1080, 60, 30), 5000);
+        Assert.Equal("experimental", args[Array.IndexOf(args, "-strict") + 1]);
+        var h264 = ScreenEncoder.BuildArguments(new CaptureSettings("ffmpeg", GpuEncoder.Nvenc, VideoCodec.H264, 0, 1920, 1080, 60, 30), 5000);
+        Assert.DoesNotContain("-strict", h264);
     }
 
     [Theory]
@@ -757,6 +940,46 @@ public class EncoderArgsTests
     [InlineData(1366, 767, 1080, 1366, 766)]
     public void Output_size_is_even_and_capped(int w, int h, int max, int ew, int eh) =>
         Assert.Equal((ew, eh), EncoderSelector.FitToMaxHeight(w, h, max));
+}
+
+public class StereoResamplerTests
+{
+    private static byte[] Tone(int frames, Func<int, short> sample)
+    {
+        var d = new byte[frames * 4];
+        for (int i = 0; i < frames; i++)
+        {
+            BinaryPrimitives.WriteInt16LittleEndian(d.AsSpan(i * 4), sample(i));
+            BinaryPrimitives.WriteInt16LittleEndian(d.AsSpan(i * 4 + 2), sample(i));
+        }
+        return d;
+    }
+
+    [Fact]
+    public void Output_length_follows_the_rate_change_across_many_buffers()
+    {
+        var r = new StereoResampler(44100, 48000);
+        var output = new byte[StereoResampler.MaxOutputBytes(441 * 4, 44100, 48000)];
+        int totalFrames = 0;
+        for (int i = 0; i < 100; i++) totalFrames += r.Process(Tone(441, _ => 1000), output) / 4; // 1 s of 44.1 kHz
+        Assert.InRange(totalFrames, 47_990, 48_010);
+    }
+
+    [Fact]
+    public void Joins_between_buffers_have_no_jump()
+    {
+        // A slow ramp split across buffers must stay a smooth ramp: no step larger than the slope.
+        var r = new StereoResampler(44100, 48000);
+        var all = new List<short>();
+        var output = new byte[4096];
+        for (int b = 0; b < 10; b++)
+        {
+            int start = b * 100;
+            int n = r.Process(Tone(100, i => (short)((start + i) * 10)), output);
+            for (int i = 0; i < n; i += 4) all.Add(BinaryPrimitives.ReadInt16LittleEndian(output.AsSpan(i)));
+        }
+        for (int i = 1; i < all.Count; i++) Assert.InRange(all[i] - all[i - 1], 0, 11);
+    }
 }
 
 public class AudioConverterTests

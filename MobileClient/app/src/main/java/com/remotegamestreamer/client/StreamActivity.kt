@@ -3,23 +3,18 @@ package com.remotegamestreamer.client
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
-import android.text.InputFilter
-import android.text.InputType
-import android.text.Editable
-import android.text.TextWatcher
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
-import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.Button
-import android.widget.CheckBox
-import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.SeekBar
@@ -31,6 +26,7 @@ import com.remotegamestreamer.client.decoder.VideoRenderSurface
 import com.remotegamestreamer.client.input.KeyboardSender
 import com.remotegamestreamer.client.input.HudLayout
 import com.remotegamestreamer.client.input.PhysicalGamepadState
+import com.remotegamestreamer.client.input.RemoteKeyboardView
 import com.remotegamestreamer.client.input.TouchHudOverlay
 import com.remotegamestreamer.client.input.UdpInputSender
 import com.remotegamestreamer.client.net.Protocol
@@ -53,12 +49,79 @@ class StreamActivity : Activity() {
     private var session: SessionClient? = null
     private var sender: UdpInputSender? = null
     @Volatile private var keyboard: KeyboardSender? = null
-    private var keyboardDialog: AlertDialog? = null
+    @Volatile private var keyboardAllowed = false
+    private val videoBytes = java.util.concurrent.atomic.AtomicLong()
+    private var remoteKeyboardShown = false
+    private lateinit var remoteKeyboard: RemoteKeyboardView
     private var sensitivityDialog: AlertDialog? = null
     private var audio: AudioPlayer? = null
     private var videoThread: Thread? = null
     @Volatile private var closing = false
     private var physicalR3WasDown = false
+    private var editorOpen = false
+    private var gamepadPresent = false
+    private val inputManager by lazy { getSystemService(Context.INPUT_SERVICE) as android.hardware.input.InputManager }
+
+    /**
+     * Android 15+ says when this screen is being recorded. Recording makes the phone copy every
+     * frame into a video as well, so showing frames the moment they decode looks jumpy in the
+     * recording: switch to smooth playback for the rest of the session.
+     */
+    private val recordingListener = java.util.function.Consumer<Int> { state ->
+        if (Build.VERSION.SDK_INT >= 35 && state == WindowManager.SCREEN_RECORDING_STATE_VISIBLE && !video.smoothPacing) {
+            video.enableSmoothPacing()
+            Toast.makeText(this, "Screen recording: switched to smooth playback", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /** Bluetooth and USB (OTG) controllers both appear here as standard gamepads. */
+    private val gamepadListener = object : android.hardware.input.InputManager.InputDeviceListener {
+        override fun onInputDeviceAdded(deviceId: Int) = onGamepadsChanged()
+        override fun onInputDeviceRemoved(deviceId: Int) = onGamepadsChanged()
+        override fun onInputDeviceChanged(deviceId: Int) = onGamepadsChanged()
+    }
+
+    private fun isGamepadConnected(): Boolean = android.view.InputDevice.getDeviceIds().any { id ->
+        val device = android.view.InputDevice.getDevice(id) ?: return@any false
+        val sources = device.sources
+        !device.isVirtual && ((sources and android.view.InputDevice.SOURCE_GAMEPAD) == android.view.InputDevice.SOURCE_GAMEPAD ||
+            (sources and android.view.InputDevice.SOURCE_JOYSTICK) == android.view.InputDevice.SOURCE_JOYSTICK)
+    }
+
+    /** A connected controller hides the touch controls; disconnecting it brings them back. */
+    private fun onGamepadsChanged() {
+        val present = isGamepadConnected()
+        if (present == gamepadPresent) return
+        gamepadPresent = present
+        hud.setTouchControlsHidden(present)
+        Toast.makeText(
+            this,
+            if (present) "Controller connected. Touch controls hidden; tap the eye button to show them." else "Controller disconnected. Touch controls are back.",
+            Toast.LENGTH_SHORT,
+        ).show()
+    }
+
+    /** Opens the full layout editor without ending the stream. */
+    private fun openFullEditor() {
+        if (editorOpen || isFinishing) return
+        editorOpen = true
+        LiveLayoutSession.onLeftApp = { runOnUiThread { if (!isFinishing) finish() } }
+        startActivity(Intent(this, LayoutEditorActivity::class.java).putExtra(LayoutEditorActivity.EXTRA_LIVE_SESSION, true))
+    }
+
+    override fun onRestart() {
+        super.onRestart()
+        if (!editorOpen) return
+        editorOpen = false
+        LiveLayoutSession.onLeftApp = null
+        // Pick up whatever was saved in the editor.
+        layoutModel.copyFrom(settings.layout)
+        hud.refreshLayout()
+        hud.setCameraSensitivity(settings.cameraSensitivityPercent, settings.cameraSensitivityYPercent)
+        video.setDisplayScale(settings.displayScalePercent)
+        video.setStretchToFill(settings.stretchToFill)
+        if (gamepadPresent) hud.setTouchControlsHidden(true)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -78,16 +141,34 @@ class StreamActivity : Activity() {
         hud.onCameraActiveChanged = { active ->
             runOnUiThread { Toast.makeText(this, if (active) "Camera control on" else "Camera control paused", Toast.LENGTH_SHORT).show() }
         }
-        hud.onKeyboardRequested = ::showKeyboardDialog
+        hud.onKeyboardRequested = ::toggleRemoteKeyboard
         hud.onCameraSensitivityRequested = ::showCameraSensitivityDialog
         hud.onLayoutEditRequested = ::showLiveLayoutEditor
+        hud.onFullEditorRequested = ::openFullEditor
+        hud.onRemoteInputUnavailable = ::showRemoteInputHint
+        inputManager.registerInputDeviceListener(gamepadListener, null)
+        gamepadPresent = isGamepadConnected()
+        if (gamepadPresent) hud.setTouchControlsHidden(true)
+        if (Build.VERSION.SDK_INT >= 35) {
+            val state = windowManager.addScreenRecordingCallback(mainExecutor, recordingListener)
+            recordingListener.accept(state)
+        }
+
+        remoteKeyboard = RemoteKeyboardView(this).apply {
+            onText = { text -> keyboard?.send(text, Protocol.KEY_NONE) }
+            onKey = { key -> keyboard?.send("", key) }
+        }
 
         streamRoot = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
             addView(video, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER))
             addView(hud, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+            addView(remoteKeyboard, FrameLayout.LayoutParams(1, 1)) // invisible typing target
         }
         setContentView(streamRoot)
+        // The phone keyboard slides over the game instead of squashing the video.
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
+        if (settings.performanceOverlay) startPerformanceOverlay()
         hideSystemBars()
         acquireWifiLock()
 
@@ -108,7 +189,14 @@ class StreamActivity : Activity() {
                     return
                 }
                 session = client
-                video.configure(welcome.isHevc, welcome.width, welcome.height, welcome.fps)
+                video.smoothPacing = settings.smoothPlayback || settings.recordingMode
+                video.configure(welcome.codec, welcome.width, welcome.height, welcome.fps)
+                if (welcome.codec != request.codec) {
+                    val names = mapOf(Protocol.VIDEO_H264 to "H.264", Protocol.VIDEO_HEVC to "HEVC", Protocol.VIDEO_AV1 to "AV1")
+                    runOnUiThread {
+                        Toast.makeText(this, "This PC's GPU can't encode ${names[request.codec]}, so the stream uses ${names[welcome.codec]}.", Toast.LENGTH_LONG).show()
+                    }
+                }
                 runOnUiThread { window.attributes = window.attributes.apply { preferredRefreshRate = welcome.fps.toFloat() } }
                 hud.post {
                     hud.touchpadAvailable = welcome.mouseEnabled
@@ -128,8 +216,15 @@ class StreamActivity : Activity() {
                     hud.sample(state)
                     physicalGamepad.merge(state, includeRightStick = !settings.touchDragCamera)
                 }.also { it.start() }
-                if (welcome.mouseEnabled) keyboard = KeyboardSender(client.control, welcome.token, client.keys, ::onKeyboardResult)
-                if (request.sound) audio = AudioPlayer(client.audio, client.host, welcome.sampleRate, client.keys.audio).also { it.start() }
+                // Always created: it also times pings for the performance overlay.
+                keyboardAllowed = welcome.mouseEnabled
+                keyboard = KeyboardSender(client.control, welcome.token, client.keys, ::onKeyboardResult).apply {
+                    measurePing = settings.performanceOverlay
+                }
+                if (request.sound) {
+                    audio = AudioPlayer(client.audio, client.host, welcome.sampleRate, client.keys.audio,
+                        stabilized = settings.stabilizedAudio, gainPercent = settings.streamVolumePercent).also { it.start() }
+                }
                 videoThread = Thread({ receiveVideo(client) }, "VideoReceive").apply {
                     priority = Thread.MAX_PRIORITY
                     start()
@@ -142,85 +237,35 @@ class StreamActivity : Activity() {
         }
     }
 
+    /** Mouse and Keyboard are off on the PC by default, for safety. Say how to turn them on. */
+    private fun showRemoteInputHint() {
+        Toast.makeText(
+            this,
+            "On the PC, tick \"Allow mouse and keyboard from phone\", then reconnect to use the mouse and keyboard.",
+            Toast.LENGTH_LONG,
+        ).show()
+    }
+
     /**
-     * Text goes to whatever is focused on the PC, so click the field with the Pad button first.
-     * The text is hidden by default, kept out of the phone keyboard's learning, and never saved.
+     * Opens or closes the phone's own keyboard over the game. Keys go straight to the focused
+     * PC window as they are typed; click the field with the mouse button first.
      */
-    private fun showKeyboardDialog() {
-        val sender = keyboard ?: return
-        if (keyboardDialog?.isShowing == true) return
-
-        val hiddenText = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or InputType.TYPE_TEXT_VARIATION_PASSWORD
-        val visibleText = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
-        val field = EditText(this).apply {
-            hint = "Type or paste text for the focused PC window"
-            inputType = hiddenText
-            filters = arrayOf(InputFilter.LengthFilter(Protocol.MAX_KEYBOARD_CHARS))
-            imeOptions = EditorInfo.IME_ACTION_SEND or EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
-            minLines = 2
-            maxLines = 4
-            gravity = Gravity.TOP or Gravity.START
-            isSingleLine = false
+    private fun toggleRemoteKeyboard() {
+        if (keyboard == null) return
+        if (!keyboardAllowed) { showRemoteInputHint(); return }
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+        val showing = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+            window.decorView.rootWindowInsets?.isVisible(android.view.WindowInsets.Type.ime()) == true
+        else remoteKeyboardShown
+        if (showing) {
+            imm.hideSoftInputFromWindow(remoteKeyboard.windowToken, 0)
+            remoteKeyboard.clearFocus()
+            remoteKeyboardShown = false
+        } else {
+            remoteKeyboard.requestFocus()
+            imm.showSoftInput(remoteKeyboard, InputMethodManager.SHOW_IMPLICIT)
+            remoteKeyboardShown = true
         }
-        val count = TextView(this).apply { text = "0 / ${Protocol.MAX_KEYBOARD_CHARS}" }
-        field.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, countValue: Int) {
-                count.text = "${s?.length ?: 0} / ${Protocol.MAX_KEYBOARD_CHARS}"
-            }
-            override fun afterTextChanged(s: Editable?) = Unit
-        })
-
-        fun sendTyped(key: Int) {
-            val text = field.text.toString()
-            if (text.isEmpty() && key == Protocol.KEY_NONE) return
-            sender.send(text, key)
-            field.text.clear()
-        }
-
-        field.setOnEditorActionListener { _, action, _ ->
-            if (action == EditorInfo.IME_ACTION_SEND) sendTyped(Protocol.KEY_NONE)
-            action == EditorInfo.IME_ACTION_SEND
-        }
-
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        row.addView(CheckBox(this).apply {
-            text = "Show"
-            setOnCheckedChangeListener { _, show ->
-                field.inputType = if (show) visibleText else hiddenText
-                field.setSelection(field.text.length)
-            }
-        })
-        fun addKey(label: String, key: Int) = row.addView(Button(this).apply {
-            text = label
-            AppUi.styleButton(this)
-            setOnClickListener { sendTyped(key) }
-        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        addKey("Send", Protocol.KEY_NONE)
-        addKey("Tab", Protocol.KEY_TAB)
-        addKey("Enter", Protocol.KEY_ENTER)
-        addKey("Delete", Protocol.KEY_BACKSPACE)
-        addKey("Clear", Protocol.KEY_NONE).also { row.getChildAt(row.childCount - 1).setOnClickListener { field.text.clear() } }
-
-        val padding = (16 * resources.displayMetrics.density).toInt()
-        val content = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(padding, padding / 2, padding, 0)
-            addView(field)
-            addView(count)
-            addView(row)
-        }
-
-        keyboardDialog = AlertDialog.Builder(this)
-            .setView(content)
-            .setNegativeButton("Close", null)
-            .create()
-            .apply {
-                window?.setGravity(Gravity.TOP)
-                window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
-                show()
-            }
-        field.requestFocus()
     }
 
     /** Stays open without blocking the screen behind it, so the player can swipe to try each setting. */
@@ -389,8 +434,44 @@ class StreamActivity : Activity() {
             }
             if (packet.address != client.host) continue
             val length = client.keys.video.open(buffer, packet.length, plain)
-            if (length >= 0) reassembler.push(plain, length)
+            if (length >= 0) {
+                videoBytes.addAndGet(packet.length.toLong())
+                reassembler.push(plain, length)
+            }
         }
+    }
+
+    /** Small FPS / bitrate / decode / ping readout in the top-left corner, updated every second. */
+    private fun startPerformanceOverlay() {
+        val overlay = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 11f
+            typeface = android.graphics.Typeface.MONOSPACE
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(Color.argb(170, 5, 11, 26))
+                cornerRadius = dp(8).toFloat()
+            }
+        }
+        streamRoot.addView(overlay, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START).apply {
+            leftMargin = dp(12); topMargin = dp(10)
+        })
+        var last = android.os.SystemClock.elapsedRealtime()
+        val tick = object : Runnable {
+            override fun run() {
+                if (isFinishing) return
+                val now = android.os.SystemClock.elapsedRealtime()
+                val seconds = ((now - last) / 1000f).coerceAtLeast(.001f)
+                last = now
+                val (frames, decodeMs) = video.takeStats()
+                val mbps = videoBytes.getAndSet(0) * 8 / 1_000_000f / seconds
+                val ping = keyboard?.pingMs ?: -1
+                overlay.text = String.format(java.util.Locale.US, "%3.0f FPS  %5.1f Mbps  decode %4.1f ms  ping %s",
+                    frames / seconds, mbps, decodeMs, if (ping >= 0) "$ping ms" else "—")
+                overlay.postDelayed(this, 1000)
+            }
+        }
+        overlay.post(tick)
     }
 
     private fun fail(message: String) {
@@ -432,11 +513,15 @@ class StreamActivity : Activity() {
 
     override fun onStop() {
         super.onStop()
-        finish() // no background streaming
+        // No background streaming. The layout editor is the one exception: it opens on top and
+        // ends the stream itself if the player leaves the app from there.
+        if (!editorOpen) finish()
     }
 
     override fun onDestroy() {
-        keyboardDialog?.dismiss()
+        runCatching { inputManager.unregisterInputDeviceListener(gamepadListener) }
+        if (Build.VERSION.SDK_INT >= 35) runCatching { windowManager.removeScreenRecordingCallback(recordingListener) }
+        if (editorOpen) LiveLayoutSession.onLeftApp = null
         sensitivityDialog?.dismiss()
         if (::hud.isInitialized) hud.setStreamConnected(false)
         synchronized(this) {
