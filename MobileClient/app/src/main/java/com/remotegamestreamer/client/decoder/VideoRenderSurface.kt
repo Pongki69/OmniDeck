@@ -30,10 +30,32 @@ class VideoRenderSurface(context: Context) : SurfaceView(context), SurfaceHolder
         holder.addCallback(this)
     }
 
-    /** Safe to call from any thread, before or after the surface exists. */
-    fun configure(isHevc: Boolean, width: Int, height: Int, fps: Int) {
+    /**
+     * False shows each frame the moment it is decoded (lowest latency). True spaces frames at
+     * least one frame apart, which smooths out Wi-Fi bunching for up to one frame of extra delay.
+     */
+    @Volatile var smoothPacing = false
+
+    // Read by the performance overlay. Frames shown, and decode time summed over the same frames.
+    private val framesShown = java.util.concurrent.atomic.AtomicInteger()
+    private val decodeNanosTotal = java.util.concurrent.atomic.AtomicLong()
+    private val submitTimes = LongArray(SUBMIT_SLOTS)
+
+    /** Frames shown and their average decode time in ms since the last call. */
+    fun takeStats(): Pair<Int, Float> {
+        val frames = framesShown.getAndSet(0)
+        val nanos = decodeNanosTotal.getAndSet(0)
+        return frames to if (frames > 0) nanos / frames / 1_000_000f else 0f
+    }
+
+    /** Safe to call from any thread, before or after the surface exists. [codec] is a Protocol.VIDEO_* value. */
+    fun configure(codec: Int, width: Int, height: Int, fps: Int) {
         synchronized(lock) {
-            mime = if (isHevc) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
+            mime = when (codec) {
+                com.remotegamestreamer.client.net.Protocol.VIDEO_HEVC -> MediaFormat.MIMETYPE_VIDEO_HEVC
+                com.remotegamestreamer.client.net.Protocol.VIDEO_AV1 -> MIME_AV1
+                else -> MediaFormat.MIMETYPE_VIDEO_AVC
+            }
             streamWidth = width
             streamHeight = height
             streamFps = fps
@@ -128,6 +150,7 @@ class VideoRenderSurface(context: Context) : SurfaceView(context), SurfaceHolder
                 buffer.clear()
                 buffer.put(data, 0, length)
                 presentationUs += 16_666
+                submitTimes[((presentationUs / 16_666) % SUBMIT_SLOTS).toInt()] = System.nanoTime()
                 decoder.queueInputBuffer(index, 0, length, presentationUs, if (keyframe) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
             } catch (_: IllegalStateException) {
                 // Decoder was stopped underneath us during teardown.
@@ -137,10 +160,26 @@ class VideoRenderSurface(context: Context) : SurfaceView(context), SurfaceHolder
 
     private fun outputLoop(decoder: MediaCodec) {
         val info = MediaCodec.BufferInfo()
+        var lastShowNanos = 0L
         try {
             while (!Thread.currentThread().isInterrupted) {
                 val index = decoder.dequeueOutputBuffer(info, OUTPUT_TIMEOUT_US)
-                if (index >= 0) decoder.releaseOutputBuffer(index, true) // render immediately
+                if (index < 0) continue
+                val now = System.nanoTime()
+                val submitted = submitTimes[((info.presentationTimeUs / 16_666) % SUBMIT_SLOTS).toInt()]
+                if (submitted in 1..now) decodeNanosTotal.addAndGet(now - submitted)
+                framesShown.incrementAndGet()
+                if (!smoothPacing) {
+                    decoder.releaseOutputBuffer(index, true) // render immediately
+                } else {
+                    // Hold a frame back until one frame interval after the last, but never let
+                    // the delay build up past two frames.
+                    val interval = 1_000_000_000L / streamFps.coerceAtLeast(1)
+                    var showAt = maxOf(now, lastShowNanos + interval)
+                    if (showAt - now > 2 * interval) showAt = now
+                    lastShowNanos = showAt
+                    decoder.releaseOutputBuffer(index, showAt)
+                }
             }
         } catch (_: IllegalStateException) {
             // Normal path when the codec is stopped.
@@ -167,8 +206,21 @@ class VideoRenderSurface(context: Context) : SurfaceView(context), SurfaceHolder
         decoder.release()
     }
 
-    private companion object {
-        const val INPUT_TIMEOUT_US = 4_000L
-        const val OUTPUT_TIMEOUT_US = 8_000L
+    companion object {
+        private const val INPUT_TIMEOUT_US = 4_000L
+        private const val OUTPUT_TIMEOUT_US = 8_000L
+        private const val SUBMIT_SLOTS = 64
+        const val MIME_AV1 = "video/av01"
+
+        /** Which Protocol.VIDEO_* codecs this phone can decode. */
+        fun decodableCodecs(): Set<Int> {
+            val types = android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).codecInfos
+                .filter { !it.isEncoder }.flatMap { it.supportedTypes.map(String::lowercase) }.toSet()
+            return buildSet {
+                add(com.remotegamestreamer.client.net.Protocol.VIDEO_H264)
+                if (MediaFormat.MIMETYPE_VIDEO_HEVC in types) add(com.remotegamestreamer.client.net.Protocol.VIDEO_HEVC)
+                if (MIME_AV1 in types) add(com.remotegamestreamer.client.net.Protocol.VIDEO_AV1)
+            }
+        }
     }
 }

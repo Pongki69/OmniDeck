@@ -107,8 +107,12 @@ public sealed class HostEngine : IDisposable
 
             bool hevcAvailable = _options.Codec == VideoCodec.Hevc ||
                 EncoderSelector.FindWorkingEncoder(ffmpeg, VideoCodec.Hevc, _options.Output, _options.Fps, new[] { probe.Encoder }, _ => { }) != null;
+            // AV1 needs a newer GPU (NVIDIA RTX 40, AMD RX 7000 or later), so it is offered only if a real test encode works.
+            bool av1Available = _options.Codec == VideoCodec.Av1 ||
+                EncoderSelector.FindWorkingEncoder(ffmpeg, VideoCodec.Av1, _options.Output, _options.Fps, new[] { probe.Encoder }, _ => { }) != null;
             string encoderName = probe.Encoder == GpuEncoder.Nvenc ? "NVIDIA NVENC" : "AMD AMF";
-            AppLog.Info($"Using {encoderName}. Desktop {probe.DesktopWidth}x{probe.DesktopHeight} at {DisplayInfo.PrimaryRefreshHz()} Hz. HEVC {(hevcAvailable ? "available" : "unavailable")}.");
+            AppLog.Info($"Using {encoderName}. Desktop {probe.DesktopWidth}x{probe.DesktopHeight} at {DisplayInfo.PrimaryRefreshHz()} Hz. " +
+                $"HEVC {(hevcAvailable ? "available" : "unavailable")}. AV1 {(av1Available ? "available" : "unavailable on this GPU")}.");
 
             VirtualPadManager? pad = null;
             if (!_options.NoPad)
@@ -142,7 +146,7 @@ public sealed class HostEngine : IDisposable
 
             uint pin = _options.Pin ?? (uint)RandomNumberGenerator.GetInt32(0, 1_000_000);
             var defaults = new StreamDefaults(_options.Codec, _options.MaxHeight, _options.Fps, _options.Bitrate,
-                probe.DesktopWidth, probe.DesktopHeight, hevcAvailable, sampleRate, MouseEnabled: false);
+                probe.DesktopWidth, probe.DesktopHeight, hevcAvailable, sampleRate, MouseEnabled: false, Av1Available: av1Available);
 
             var sessions = new SessionManager((IPadSink?)pad ?? new NullPadSink(), pin,
                 hello => StreamNegotiator.Negotiate(hello, defaults with { DisplayHz = DisplayInfo.PrimaryRefreshHz(), MouseEnabled = _remoteInput && pad != null }));
@@ -189,7 +193,9 @@ public sealed class HostEngine : IDisposable
     private void OnSessionStarted(SessionInfo s)
     {
         var p = s.Parameters;
-        AppLog.Info($"Phone connected: {s.Control.Address} ({p.Width}x{p.Height}, {p.Fps} FPS, {p.BitrateMbps} Mbps, {p.Codec}, sound {(s.Audio.Port != 0 ? "on" : "off")})");
+        AppLog.Info($"Phone connected: {s.Control.Address} ({p.Width}x{p.Height}, {p.Fps} FPS, {p.BitrateMbps} Mbps, {p.Codec}, {p.Profile} mode, sound {(s.Audio.Port != 0 ? "on" : "off")})");
+        if (p.Codec != p.RequestedCodec)
+            AppLog.Warn($"The phone asked for {p.RequestedCodec}, but this GPU can't encode it, so the stream uses {p.Codec}.");
 
         int hz = DisplayInfo.PrimaryRefreshHz();
         if (hz > 0 && p.Fps == hz && p.RequestedFps > hz)

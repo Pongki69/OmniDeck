@@ -69,6 +69,14 @@ public sealed class SessionManager
             case Protocol.TypeKeyboard when Protocol.IsValidKeyboard(d):
                 return HandleKeyboard(d, from, nowMs);
 
+            case Protocol.TypePing when d.Length == Protocol.PingSize:
+                lock (_lock)
+                {
+                    if (_session is not { } s || !s.Control.Equals(from) || Protocol.ReadToken(d) != s.Token) return null;
+                    _lastPacketMs = nowMs;
+                }
+                return Protocol.BuildPong(Protocol.ReadSeq(d));
+
             default:
                 return null;
         }

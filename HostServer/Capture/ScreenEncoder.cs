@@ -11,7 +11,7 @@ public enum GpuEncoder { Nvenc, Amf }
 
 public sealed record CaptureSettings(
     string FfmpegPath, GpuEncoder Encoder, VideoCodec Codec,
-    int OutputIndex, int Width, int Height, int Fps, int BitrateMbps);
+    int OutputIndex, int Width, int Height, int Fps, int BitrateMbps, LatencyProfile Profile = LatencyProfile.Balanced);
 
 /// <summary>
 /// DXGI Desktop Duplication (FFmpeg ddagrab) into an NVIDIA NVENC or AMD AMF encoder.
@@ -22,27 +22,36 @@ public static class EncoderSelector
     private static readonly Regex OutputSize = new(@"Opened dxgi output \d+ with dimensions (\d+)x(\d+)", RegexOptions.Compiled);
 
     public static string EncoderName(GpuEncoder e, VideoCodec c) =>
-        (c == VideoCodec.H264 ? "h264_" : "hevc_") + (e == GpuEncoder.Nvenc ? "nvenc" : "amf");
+        (c switch { VideoCodec.H264 => "h264_", VideoCodec.Hevc => "hevc_", _ => "av1_" }) + (e == GpuEncoder.Nvenc ? "nvenc" : "amf");
 
-    /// <summary>Encoder options tuned for no reordering and no lookahead on each vendor.</summary>
-    public static string[] EncoderArgs(GpuEncoder e, VideoCodec c, int fps, int bitrateMbps)
+    /// <summary>
+    /// Encoder options tuned for no reordering and no lookahead on each vendor. The profile sets
+    /// the rate-control buffer: one frame for the lowest latency, four for steadier quality.
+    /// </summary>
+    public static string[] EncoderArgs(GpuEncoder e, VideoCodec c, int fps, int bitrateMbps, LatencyProfile profile = LatencyProfile.Balanced)
     {
         string rate = bitrateMbps.ToString(CultureInfo.InvariantCulture) + "M";
-        // A VBV of about two frames keeps frame sizes even, which matters most on Wi-Fi.
-        string vbv = (bitrateMbps * 1000 * 2 / fps).ToString(CultureInfo.InvariantCulture) + "k";
+        int vbvFrames = profile switch { LatencyProfile.UltraLow => 1, LatencyProfile.HighQuality => 4, _ => 2 };
+        string vbv = (bitrateMbps * 1000 * vbvFrames / fps).ToString(CultureInfo.InvariantCulture) + "k";
+        // A keyframe is how the phone recovers from unrepairable packet loss.
+        int keyframeSeconds = profile == LatencyProfile.HighQuality ? 2 : 1;
 
         var common = new[]
         {
             "-c:v", EncoderName(e, c), "-rc", "cbr", "-b:v", rate, "-maxrate", rate, "-bufsize", vbv,
-            "-g", fps.ToString(CultureInfo.InvariantCulture), "-bf", "0",
-            // One IDR per second is how a phone recovers from unrepairable packet loss.
+            "-g", (fps * keyframeSeconds).ToString(CultureInfo.InvariantCulture), "-bf", "0",
             // AMF H.264 ignores -g for this, so force it explicitly on both vendors.
-            "-force_key_frames", "expr:gte(t,n_forced*1)",
+            "-force_key_frames", $"expr:gte(t,n_forced*{keyframeSeconds})",
         };
 
-        string[] vendor = e == GpuEncoder.Nvenc
-            ? new[] { "-preset", "p1", "-tune", "ull", "-zerolatency", "1", "-delay", "0", "-rc-lookahead", "0", "-no-scenecut", "1", "-forced-idr", "1" }
-            : new[] { "-usage", "ultralowlatency", "-quality", "speed", "-latency", "1", "-preanalysis", "0", "-vbaq", "0", "-async_depth", "1", "-forced_idr", "1" };
+        // AV1 encoders take fewer options; a real test encode at startup decides whether it is offered.
+        string[] vendor = (e, c) switch
+        {
+            (GpuEncoder.Nvenc, VideoCodec.Av1) => new[] { "-preset", "p1", "-tune", "ull", "-delay", "0", "-rc-lookahead", "0" },
+            (GpuEncoder.Amf, VideoCodec.Av1) => new[] { "-usage", "lowlatency", "-quality", "speed" },
+            (GpuEncoder.Nvenc, _) => new[] { "-preset", "p1", "-tune", "ull", "-zerolatency", "1", "-delay", "0", "-rc-lookahead", "0", "-no-scenecut", "1", "-forced-idr", "1" },
+            _ => new[] { "-usage", "ultralowlatency", "-quality", "speed", "-latency", "1", "-preanalysis", "0", "-vbaq", "0", "-async_depth", "1", "-forced_idr", "1" },
+        };
 
         return common.Concat(vendor).ToArray();
     }
@@ -129,7 +138,9 @@ public sealed class ScreenEncoder
             "-f", "lavfi", "-i", EncoderSelector.CaptureGraph(s.OutputIndex, s.Fps, s.Width, s.Height),
             "-an", "-fps_mode", "passthrough",
         };
-        args.AddRange(EncoderSelector.EncoderArgs(s.Encoder, s.Codec, s.Fps, s.BitrateMbps));
+        args.AddRange(EncoderSelector.EncoderArgs(s.Encoder, s.Codec, s.Fps, s.BitrateMbps, s.Profile));
+        // FFmpeg marks AV1-over-RTP experimental because its standard is still a draft.
+        if (s.Codec == VideoCodec.Av1) args.AddRange(new[] { "-strict", "experimental" });
         args.AddRange(new[]
         {
             // The RTP muxer has no global header, so both encoders repeat SPS/PPS on every IDR.

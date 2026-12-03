@@ -23,12 +23,14 @@ public static class Protocol
     public const byte TypeKeyRequest = 0x07;
     public const byte TypeKeyReply = 0x08;
     public const byte TypeSecureHello = 0x09;
+    public const byte TypePing = 0x0C;
+    public const byte TypePong = 0x0D;
     public const byte TypeVideo = 0x10;
     public const byte TypeAudio = 0x11;
     public const byte TypeSealed = 0x20;
 
     public const int HeaderSize = 4;
-    public const int HelloSize = 20;   // hdr | pin u32 | videoPort u16 | audioPort u16 (0 = no sound) | maxHeight u16 | fps u8 | bitrateMbps u8 | codec u8 | reserved[3]
+    public const int HelloSize = 20;   // hdr | pin u32 | videoPort u16 | audioPort u16 (0 = no sound) | maxHeight u16 | fps u8 | bitrateMbps u8 | codec u8 | profile u8 | reserved[2]
     public const int WelcomeSize = 20; // hdr | status u8 | codec u8 | fps u8 | mouseEnabled u8 | token u32 | w u16 | h u16 | sampleRate u32
     public const int InputSize = 12 + ControllerStatePacket.Size; // hdr | token u32 | seq u32 | body
     public const int ByeSize = 8;      // hdr | token u32
@@ -39,6 +41,8 @@ public static class Protocol
     public const int KeyRequestSize = 69;     // hdr | padding, as large as the reply so this can't amplify spoofed traffic
     public const int SecureHelloSize = 105;   // hdr | client public key | encrypted Hello | tag
     public const int SealedHeaderSize = 12;   // hdr | counter u64
+    public const int PingSize = 12;           // hdr | token u32 | id u32
+    public const int PongSize = 8;            // hdr | id u32
 
     public const byte KeyNone = 0;
     public const byte KeyBackspace = 1;
@@ -48,6 +52,7 @@ public static class Protocol
     public const byte CodecDefault = 0;
     public const byte CodecH264 = 1;
     public const byte CodecHevc = 2;
+    public const byte CodecAv1 = 3;
 
     public enum WelcomeStatus : byte { Ok = 0, BadPin = 1, Busy = 2, Locked = 3 }
 
@@ -63,7 +68,7 @@ public static class Protocol
     }
 
     /// <summary>For MaxHeight, Fps, BitrateMbps and Codec, 0 means "use the host's default".</summary>
-    public readonly record struct Hello(uint Pin, ushort VideoPort, ushort AudioPort, ushort MaxHeight, byte Fps, byte BitrateMbps, byte Codec);
+    public readonly record struct Hello(uint Pin, ushort VideoPort, ushort AudioPort, ushort MaxHeight, byte Fps, byte BitrateMbps, byte Codec, byte Profile = 0);
 
     public static Hello ReadHello(ReadOnlySpan<byte> d) => new(
         BinaryPrimitives.ReadUInt32LittleEndian(d[4..]),
@@ -72,7 +77,8 @@ public static class Protocol
         BinaryPrimitives.ReadUInt16LittleEndian(d[12..]),
         d[14],
         d[15],
-        d[16]);
+        d[16],
+        d[17]);
 
     public static byte[] BuildWelcome(WelcomeStatus status, uint token, StreamParameters p)
     {
@@ -118,10 +124,22 @@ public static class Protocol
         return d;
     }
 
+    /** Echoes a ping's id straight back, so the phone can time the round trip. */
+    public static byte[] BuildPong(uint id)
+    {
+        var d = new byte[PongSize];
+        WriteHeader(d, TypePong);
+        BinaryPrimitives.WriteUInt32LittleEndian(d.AsSpan(4), id);
+        return d;
+    }
+
     public static ControllerStatePacket ReadControllerState(ReadOnlySpan<byte> inputDatagram) =>
         MemoryMarshal.Read<ControllerStatePacket>(inputDatagram[12..]);
 }
 
-public enum VideoCodec : byte { H264 = 0, Hevc = 1 }
+public enum VideoCodec : byte { H264 = 0, Hevc = 1, Av1 = 2 }
 
-public sealed record StreamParameters(VideoCodec Codec, int Width, int Height, int Fps, int AudioSampleRate, bool MouseEnabled = false, int BitrateMbps = 30, int RequestedFps = 60);
+/// <summary>The streaming mode chosen on the phone. Changes the encoder buffer and keyframe spacing.</summary>
+public enum LatencyProfile : byte { Balanced = 0, UltraLow = 1, HighQuality = 2 }
+
+public sealed record StreamParameters(VideoCodec Codec, int Width, int Height, int Fps, int AudioSampleRate, bool MouseEnabled = false, int BitrateMbps = 30, int RequestedFps = 60, LatencyProfile Profile = LatencyProfile.Balanced, VideoCodec RequestedCodec = VideoCodec.H264);

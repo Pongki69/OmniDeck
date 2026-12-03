@@ -2,7 +2,7 @@ package com.remotegamestreamer.client.input
 
 import java.util.Base64
 
-enum class ControlKind { BIT, LEFT_TRIGGER, RIGHT_TRIGGER, TOUCHPAD_TOGGLE, KEYBOARD, CAMERA_SENSITIVITY, STICK, RIGHT_STICK, GROUP_TOGGLE, HUD_TOGGLE }
+enum class ControlKind { BIT, LEFT_TRIGGER, RIGHT_TRIGGER, TOUCHPAD_TOGGLE, KEYBOARD, CAMERA_SENSITIVITY, STICK, RIGHT_STICK, GROUP_TOGGLE, HUD_TOGGLE, LAYOUT_EDIT }
 
 class ControlSpec(
     val id: String,
@@ -39,9 +39,10 @@ object HudCatalog {
         bit("ddown", "▼", ControllerState.DPAD_DOWN, 0.15f, 0.58f, 20f),
         bit("dright", "▶", ControllerState.DPAD_RIGHT, 0.21f, 0.52f, 20f),
         bit("guide", "Guide", ControllerState.GUIDE, 0.50f, 0.28f, 24f),
-        ControlSpec("pad", "Pad", ControlKind.TOUCHPAD_TOGGLE, 0, 0.50f, 0.42f, 24f),
-        ControlSpec("kbd", "Kbd", ControlKind.KEYBOARD, 0, 0.40f, 0.28f, 24f),
+        ControlSpec("pad", "Mouse", ControlKind.TOUCHPAD_TOGGLE, 0, 0.50f, 0.42f, 24f),
+        ControlSpec("kbd", "Keyboard", ControlKind.KEYBOARD, 0, 0.40f, 0.28f, 24f),
         ControlSpec("sens", "Sens", ControlKind.CAMERA_SENSITIVITY, 0, 0.60f, 0.28f, 24f),
+        ControlSpec("edit", "Edit layout", ControlKind.LAYOUT_EDIT, 0, 0.50f, 0.06f, 20f),
         ControlSpec("hud", "", ControlKind.HUD_TOGGLE, 0, 0.40f, 0.94f, 27f),
         ControlSpec("more", "", ControlKind.GROUP_TOGGLE, 0, 0.93f, 0.88f, 27f),
         ControlSpec("drawer2", "", ControlKind.GROUP_TOGGLE, 0, 0.07f, 0.84f, 27f),
@@ -67,6 +68,8 @@ class Placement(
     var color: Int = 0xFFFFFFFF.toInt(),
     var shape: Int = 0,
     var opacity: Int = 100,
+    /** Folder launchers only: close the folder after one of its controls is tapped. */
+    var autoCollapse: Boolean = true,
 )
 
 /** The player's arrangement of the controls. Contains no Android types, so it can be unit tested. */
@@ -74,7 +77,7 @@ class HudLayout {
     private val specs = HudCatalog.controls.associateBy { it.id }
     private val placements = specs.mapValues { (id, s) ->
         Placement(s.defaultX, s.defaultY, 1f, true).apply {
-            iconPreset = when { id == "more" -> "drawer"; id == "hud" -> "eye"; id.startsWith("drawer") -> "folder"; else -> "default" }
+            iconPreset = defaultIcon(id)
             visible = id == "more" || !id.startsWith("drawer")
             anchorLocked = id == "more"
         }
@@ -100,38 +103,91 @@ class HudLayout {
         if (canHide(id)) placement(id).apply { visible = !visible }
     }
 
+    /** "Hide all" never hides the buttons that bring the HUD and the editor back. */
     fun setAllVisible(visible: Boolean) {
         placements.keys.filter { id ->
-            canHide(id) && (!id.startsWith("drawer") || placement(id).customLabel != null)
+            canHide(id) && (!id.startsWith("drawer") || placement(id).customLabel != null) &&
+                (visible || id !in KEEP_VISIBLE)
         }.forEach { placement(it).visible = visible }
     }
 
-    fun createDrawer(): String? {
+    /** Sticks, the HUD button and folder buttons themselves can't go inside a folder. */
+    fun canUseFolders(id: String): Boolean = specs[id]?.kind !in setOf(
+        ControlKind.STICK, ControlKind.RIGHT_STICK, ControlKind.GROUP_TOGGLE, ControlKind.HUD_TOGGLE,
+    )
+
+    /** [MAIN], [HIDDEN], or the id of the folder the control is in. */
+    fun destination(id: String): String {
+        val p = placement(id)
+        return when {
+            !p.visible -> HIDDEN
+            p.drawerId != null -> p.drawerId!!
+            p.inMore -> "more"
+            else -> MAIN
+        }
+    }
+
+    fun setDestination(id: String, destination: String) {
+        val p = placement(id)
+        when (destination) {
+            HIDDEN -> { p.visible = false; setDrawerId(id, null) }
+            MAIN -> { p.visible = true; setDrawerId(id, null) }
+            else -> if (canUseFolders(id) && destination in drawerIds()) {
+                p.visible = true
+                setDrawerId(id, destination)
+            }
+        }
+    }
+
+    fun drawerControls(drawerId: String): List<String> =
+        HudCatalog.controls.map { it.id }.filter { canUseFolders(it) && destination(it) == drawerId }
+
+    /** Returns the new folder's id, or null when every folder slot is used. */
+    fun createDrawer(name: String? = null, icon: String = "folder"): String? {
         val id = (2..6).asSequence().map { "drawer$it" }
             .firstOrNull { placement(it).customLabel == null } ?: return null
         val slot = id.removePrefix("drawer").toInt()
+        val (x, y) = emptiestSpot()
         placement(id).apply {
             visible = true
-            fx = if (slot % 2 == 0) .92f else .08f
-            fy = when (slot) { 2 -> .80f; 3 -> .18f; 4 -> .18f; 5 -> .91f; else -> .09f }
-            customLabel = "Drawer $slot"
-            iconPreset = "folder"
+            fx = x
+            fy = y
+            customLabel = name?.trim()?.take(MAX_NAME)?.takeIf { it.isNotEmpty() } ?: "Folder $slot"
+            iconPreset = if (icon in ICON_PRESETS) icon else "folder"
             anchorLocked = false
             drawerId = null
             inMore = false
+            autoCollapse = true
         }
         return id
+    }
+
+    /** The candidate spot furthest from every button already on the main HUD, so a new folder doesn't cover one. */
+    private fun emptiestSpot(): Pair<Float, Float> {
+        val occupied = placements.entries
+            .filter { (id, p) -> p.visible && destination(id) == MAIN || (id.startsWith("drawer") || id == "more") && p.visible }
+            .map { it.value.fx to it.value.fy }
+        val candidates = listOf(.08f, .3f, .5f, .7f, .92f).flatMap { x -> listOf(.1f, .38f, .62f, .9f).map { y -> x to y } }
+        // Screens are about twice as wide as tall, so a step across counts double.
+        return candidates.maxBy { (x, y) ->
+            occupied.minOfOrNull { (ox, oy) -> kotlin.math.hypot((x - ox) * 2f, y - oy) } ?: 1f
+        }
+    }
+
+    fun renameDrawer(id: String, name: String) {
+        if (id !in drawerIds()) return
+        name.trim().take(MAX_NAME).takeIf { it.isNotEmpty() }?.let { placement(id).customLabel = it }
     }
 
     fun drawerIds(): List<String> = listOf("more") + (2..6).map { "drawer$it" }
         .filter { placement(it).customLabel != null }
 
     fun drawerName(id: String): String = when (id) {
-        "more" -> "Collapsible HUD Drawer"
-        else -> placement(id).customLabel?.takeIf { it.isNotBlank() } ?: "Drawer ${id.removePrefix("drawer")}"
+        "more" -> placement(id).customLabel?.takeIf { it.isNotBlank() } ?: "More"
+        else -> placement(id).customLabel?.takeIf { it.isNotBlank() } ?: "Folder ${id.removePrefix("drawer")}"
     }
 
-    /** Deletes a user-created drawer and returns its controls to the main HUD without losing them. */
+    /** Deletes a user-created folder and returns its controls to the main HUD without losing them. */
     fun deleteDrawer(id: String): Boolean {
         if (id == "more" || !id.startsWith("drawer")) return false
         val launcher = placement(id)
@@ -149,12 +205,13 @@ class HudLayout {
             inMore = false
             drawerId = null
             customLabel = null
-            iconPreset = "folder"
+            iconPreset = defaultIcon(id)
             customSvg = null
             anchorLocked = false
             color = 0xFFFFFFFF.toInt()
             shape = 0
             opacity = 100
+            autoCollapse = true
         }
         return true
     }
@@ -173,7 +230,7 @@ class HudLayout {
                 fx = source.fx; fy = source.fy; scale = source.scale; visible = source.visible
                 imageUri = source.imageUri; inMore = source.inMore; drawerId = source.drawerId; customLabel = source.customLabel
                 iconPreset = source.iconPreset; customSvg = source.customSvg; anchorLocked = source.anchorLocked
-                color = source.color; shape = source.shape; opacity = source.opacity
+                color = source.color; shape = source.shape; opacity = source.opacity; autoCollapse = source.autoCollapse
             }
         }
     }
@@ -189,12 +246,13 @@ class HudLayout {
                 inMore = false
                 drawerId = null
                 customLabel = null
-                iconPreset = when { id == "more" -> "drawer"; id == "hud" -> "eye"; id.startsWith("drawer") -> "folder"; else -> "default" }
+                iconPreset = defaultIcon(id)
                 customSvg = null
                 anchorLocked = id == "more"
                 color = 0xFFFFFFFF.toInt()
                 shape = 0
                 opacity = 100
+                autoCollapse = true
             }
         }
     }
@@ -215,7 +273,7 @@ class HudLayout {
         val label = p.customLabel?.let { Base64.getUrlEncoder().withoutPadding().encodeToString(it.toByteArray(Charsets.UTF_8)) }.orEmpty()
         val svg = p.customSvg?.let { Base64.getUrlEncoder().withoutPadding().encodeToString(it.toByteArray(Charsets.UTF_8)) }.orEmpty()
         val drawer = p.drawerId?.let { Base64.getUrlEncoder().withoutPadding().encodeToString(it.toByteArray(Charsets.UTF_8)) }.orEmpty()
-        "$id,${p.fx},${p.fy},${p.scale},${if (p.visible) 1 else 0},$image,${if (p.inMore || p.drawerId != null) 1 else 0},${p.color},${p.shape},${p.opacity},$label,${p.iconPreset.take(24)},$svg,${if (p.anchorLocked) 1 else 0},$drawer"
+        "$id,${p.fx},${p.fy},${p.scale},${if (p.visible) 1 else 0},$image,${if (p.inMore || p.drawerId != null) 1 else 0},${p.color},${p.shape},${p.opacity},$label,${p.iconPreset.take(24)},$svg,${if (p.anchorLocked) 1 else 0},$drawer,${if (p.autoCollapse) 1 else 0}"
     }
 
     companion object {
@@ -224,14 +282,26 @@ class HudLayout {
         const val PRESET_LEFT_HANDED = 2
         const val MIN_SCALE = 0.5f
         const val MAX_SCALE = 2f
-        val ICON_PRESETS = setOf("default", "more", "drawer", "folder", "eye", "gamepad", "keyboard", "back", "camera", "target", "star")
+        const val MAIN = "main"
+        const val HIDDEN = "hidden"
+        const val MAX_NAME = 18
+        private val KEEP_VISIBLE = setOf("hud", "edit")
+        val ICON_PRESETS = setOf("default", "more", "drawer", "folder", "eye", "gamepad", "keyboard", "back", "camera", "target", "star", "mouse", "edit", "guide", "sens")
+
+        private fun defaultIcon(id: String) = when {
+            id == "more" -> "drawer"
+            id == "hud" -> "eye"
+            id == "edit" -> "edit"
+            id.startsWith("drawer") -> "folder"
+            else -> "default"
+        }
 
         /** Tolerates missing or damaged data: anything unreadable keeps its default. */
         fun parse(text: String?): HudLayout {
             val layout = HudLayout()
             for (entry in text.orEmpty().split(';')) {
                 val f = entry.split(',')
-                if (f.size !in 5..15 || f[0] !in layout.placements) continue
+                if (f.size !in 5..16 || f[0] !in layout.placements) continue
                 val x = f[1].toFloatOrNull() ?: continue
                 val y = f[2].toFloatOrNull() ?: continue
                 val scale = f[3].toFloatOrNull() ?: continue
@@ -251,7 +321,7 @@ class HudLayout {
                 if (f.size >= 10) layout.placement(f[0]).opacity = (f[9].toIntOrNull() ?: 100).coerceIn(10, 100)
                 if (f.size >= 11 && f[10].isNotEmpty()) {
                     layout.placement(f[0]).customLabel = runCatching {
-                        String(Base64.getUrlDecoder().decode(f[10]), Charsets.UTF_8).take(18)
+                        String(Base64.getUrlDecoder().decode(f[10]), Charsets.UTF_8).take(MAX_NAME)
                     }.getOrNull()
                 }
                 if (f.size >= 12 && f[11] in ICON_PRESETS) {
@@ -272,6 +342,7 @@ class HudLayout {
                     // Upgrade existing layouts: their single More group becomes drawer "more".
                     layout.placement(f[0]).drawerId = "more"
                 }
+                if (f.size >= 16) layout.placement(f[0]).autoCollapse = f[15] != "0"
             }
             return layout
         }

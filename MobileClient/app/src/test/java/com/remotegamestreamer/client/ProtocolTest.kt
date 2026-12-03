@@ -51,8 +51,29 @@ class ProtocolTest {
 
     @Test
     fun helloMatchesHostLayout() {
-        val request = Protocol.StreamRequest(maxHeight = 1080, fps = 60, bitrateMbps = 30, hevc = true, sound = true)
+        val request = Protocol.StreamRequest(maxHeight = 1080, fps = 60, bitrateMbps = 30, codec = Protocol.VIDEO_HEVC, sound = true)
         assertEquals("4F44010140E2010028A029A038043C1E02000000", Protocol.buildHello(123456, 41000, 41001, request).toHex())
+    }
+
+    @Test
+    fun helloCarriesAv1AndTheStreamingMode() {
+        val request = Protocol.StreamRequest(1080, 60, 30, Protocol.VIDEO_AV1, true, Protocol.PROFILE_ULTRA_LOW)
+        val hello = Protocol.buildHello(123456, 41000, 41001, request)
+        assertEquals(3, hello[16].toInt()) // the PC's CodecAv1
+        assertEquals(1, hello[17].toInt()) // the PC's LatencyProfile.UltraLow
+    }
+
+    @Test
+    fun pingMatchesHostLayoutAndPongParses() {
+        assertEquals("4F440C01785634122A000000", Protocol.buildPing(0x12345678, 42).toHex())
+        assertEquals(42, Protocol.parsePong(hex("4F440D012A000000"), 8))
+        assertEquals(null, Protocol.parsePong(hex("4F4406012A000000"), 8))
+    }
+
+    @Test
+    fun welcomeReportsTheCodecThePcChose() {
+        val av1 = Protocol.parseWelcome(hex("4F440201" + "00023C00" + "78563412" + "8007" + "3804" + "80BB0000"), 20)!!
+        assertEquals(Protocol.VIDEO_AV1, av1.codec)
     }
 
     @Test
@@ -303,6 +324,82 @@ class HudLayoutTest {
         assertEquals(0.88f, l.placement("a").fx, 0f)
         assertEquals(0.95f, l.placement("b").fx, 0f)
         assertEquals(1f, HudLayout.parse(null).placement("a").scale, 0f)
+    }
+
+    @Test
+    fun eachControlHasExactlyOneDestination() {
+        val l = HudLayout()
+        val folder = l.createDrawer("Utility")!!
+        assertEquals(HudLayout.MAIN, l.destination("guide"))
+
+        l.setDestination("guide", folder)
+        assertEquals(folder, l.destination("guide"))
+        assertEquals(listOf("guide"), l.drawerControls(folder))
+
+        l.setDestination("guide", HudLayout.HIDDEN)
+        assertEquals(HudLayout.HIDDEN, l.destination("guide"))
+        assertTrue(l.drawerControls(folder).isEmpty())
+
+        l.setDestination("guide", HudLayout.MAIN)
+        assertTrue(l.placement("guide").visible)
+        assertEquals(null, l.placement("guide").drawerId)
+    }
+
+    @Test
+    fun sticksAndFolderButtonsCannotGoInFolders() {
+        val l = HudLayout()
+        val folder = l.createDrawer()!!
+        l.setDestination("stick", folder)
+        l.setDestination(folder, "more")
+        assertEquals(HudLayout.MAIN, l.destination("stick"))
+        assertEquals(null, l.placement(folder).drawerId)
+    }
+
+    @Test
+    fun deletingAFolderMovesItsControlsToTheMainHud() {
+        val l = HudLayout()
+        val folder = l.createDrawer("Utility")!!
+        l.setDestination("guide", folder)
+        l.setDestination("l3", folder)
+        assertTrue(l.deleteDrawer(folder))
+        assertEquals(HudLayout.MAIN, l.destination("guide"))
+        assertEquals(HudLayout.MAIN, l.destination("l3"))
+        assertFalse(folder in l.drawerIds())
+        assertFalse(l.deleteDrawer("more"))
+    }
+
+    @Test
+    fun foldersKeepNameAndAutoCollapseThroughSaveAndLoad() {
+        val l = HudLayout()
+        val folder = l.createDrawer("Utility", "star")!!
+        l.renameDrawer(folder, "Menus")
+        l.placement(folder).autoCollapse = false
+        l.setDestination("sens", folder)
+
+        val loaded = HudLayout.parse(l.serialize())
+        assertEquals("Menus", loaded.drawerName(folder))
+        assertEquals("star", loaded.placement(folder).iconPreset)
+        assertFalse(loaded.placement(folder).autoCollapse)
+        assertEquals(folder, loaded.destination("sens"))
+        assertTrue(loaded.placement("more").autoCollapse)
+    }
+
+    @Test
+    fun hideAllKeepsAWayBack() {
+        val l = HudLayout()
+        l.setAllVisible(false)
+        assertTrue(l.placement("hud").visible)
+        assertTrue(l.placement("edit").visible)
+        assertFalse(l.placement("a").visible)
+    }
+
+    @Test
+    fun layoutsSavedByOlderVersionsStillLoad() {
+        // 15 fields, before folders had the auto-collapse setting.
+        val old = "a,0.5,0.5,1.0,1,,0,-1,0,100,,default,,0,"
+        val l = HudLayout.parse(old)
+        assertEquals(0.5f, l.placement("a").fx, 0f)
+        assertTrue(l.placement("more").autoCollapse)
     }
 
     @Test

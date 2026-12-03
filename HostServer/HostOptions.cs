@@ -8,7 +8,7 @@ namespace RemoteGameStreamer.Host;
 public sealed class HostOptions
 {
     public const string Usage =
-        "--encoder auto|nvenc|amf  --codec h264|hevc  --bitrate <Mbps>  --fps <n>  --max-height <px>\n" +
+        "--encoder auto|nvenc|amf  --codec h264|hevc|av1  --bitrate <Mbps>  --fps <n>  --max-height <px>\n" +
         "--output <monitor index>  --port <udp>  --pin <digits>  --ffmpeg <path>  --no-pad  --no-audio  --mouse";
 
     public int Port = 9050, Fps = 60, Bitrate = 30, MaxHeight = 1080, Output;
@@ -42,6 +42,7 @@ public sealed class HostOptions
                         {
                             "h264" => VideoCodec.H264,
                             "hevc" => VideoCodec.Hevc,
+                            "av1" => VideoCodec.Av1,
                             _ => throw new FormatException(),
                         };
                         break;

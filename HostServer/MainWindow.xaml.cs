@@ -100,7 +100,7 @@ public partial class MainWindow : Window
         {
             StreamParameters p = session.Parameters;
             ResolutionText.Text = $"{p.Width}×{p.Height}";
-            CodecText.Text = p.Codec == VideoCodec.Hevc ? "HEVC" : "H.264";
+            CodecText.Text = p.Codec switch { VideoCodec.Hevc => "HEVC", VideoCodec.Av1 => "AV1", _ => "H.264" };
             FpsText.Text = $"— / {p.Fps}";
             BitrateText.Text = $"— / {p.BitrateMbps}";
             PhoneText.Text = session.Control.Address.ToString();

@@ -26,9 +26,33 @@ class AppSettings(context: Context) {
         get() = prefs.getInt("bitrate", 30)
         set(v) = prefs.edit().putInt("bitrate", v).apply()
 
-    var hevc: Boolean
-        get() = prefs.getBoolean("hevc", false)
-        set(v) = prefs.edit().putBoolean("hevc", v).apply()
+    /** Protocol.VIDEO_H264, VIDEO_HEVC or VIDEO_AV1. Older versions stored only an HEVC switch. */
+    var videoCodec: Int
+        get() = prefs.getInt("videoCodec", if (prefs.getBoolean("hevc", false)) Protocol.VIDEO_HEVC else Protocol.VIDEO_H264)
+        set(v) = prefs.edit().putInt("videoCodec", v).apply()
+
+    /** Protocol.PROFILE_*: how the PC trades latency against quality. */
+    var streamingMode: Int
+        get() = prefs.getInt("streamingMode", Protocol.PROFILE_BALANCED)
+        set(v) = prefs.edit().putInt("streamingMode", v).apply()
+
+    /** True spaces frames evenly for up to one frame of extra delay; false shows each one at once. */
+    var smoothPlayback: Boolean
+        get() = prefs.getBoolean("smoothPlayback", false)
+        set(v) = prefs.edit().putBoolean("smoothPlayback", v).apply()
+
+    var performanceOverlay: Boolean
+        get() = prefs.getBoolean("performanceOverlay", false)
+        set(v) = prefs.edit().putBoolean("performanceOverlay", v).apply()
+
+    /** True keeps more audio buffered to avoid crackling on weak Wi-Fi, at a little more delay. */
+    var stabilizedAudio: Boolean
+        get() = prefs.getBoolean("stabilizedAudio", false)
+        set(v) = prefs.edit().putBoolean("stabilizedAudio", v).apply()
+
+    var streamVolumePercent: Int
+        get() = prefs.getInt("streamVolume", 100)
+        set(v) = prefs.edit().putInt("streamVolume", v.coerceIn(0, 150)).apply()
 
     var sound: Boolean
         get() = prefs.getBoolean("sound", true)
@@ -80,7 +104,41 @@ class AppSettings(context: Context) {
         return prefs.getString(HUD_PRESET_PREFIX + encodedName, null)?.let(HudLayout::parse)
     }
 
-    fun streamRequest() = Protocol.StreamRequest(maxHeight, fps, bitrateMbps, hevc, sound)
+    fun streamRequest() = Protocol.StreamRequest(maxHeight, fps, bitrateMbps, videoCodec, sound, streamingMode)
+
+    /**
+     * Picking a streaming mode also sets the matching bitrate and playback, which can still be
+     * changed afterwards.
+     */
+    fun applyStreamingMode(mode: Int) {
+        streamingMode = mode
+        when (mode) {
+            Protocol.PROFILE_ULTRA_LOW -> { bitrateMbps = 20; smoothPlayback = false }
+            Protocol.PROFILE_HIGH_QUALITY -> { bitrateMbps = 50; smoothPlayback = true }
+            else -> { bitrateMbps = 30; smoothPlayback = false }
+        }
+    }
+
+    /** Stream, audio and camera settings back to their defaults. Layouts and saved PCs are kept. */
+    fun resetToRecommended() {
+        maxHeight = 1080
+        fps = 60
+        applyStreamingMode(Protocol.PROFILE_BALANCED)
+        videoCodec = Protocol.VIDEO_H264
+        performanceOverlay = false
+        sound = true
+        stabilizedAudio = false
+        streamVolumePercent = 100
+        displayScalePercent = 100
+        stretchToFill = false
+        cameraSensitivityPercent = 100
+        cameraSensitivityYPercent = 100
+    }
+
+    /** Addresses of PCs this phone has paired with. */
+    fun savedHosts(): List<String> = prefs.all.keys.filter { it.startsWith(HOST_KEY_PREFIX) }.map { it.removePrefix(HOST_KEY_PREFIX) }.sorted()
+
+    fun forgetHost(address: String) = prefs.edit().remove(HOST_KEY_PREFIX + address).apply()
 
     fun hostKey(address: String): String? = prefs.getString(HOST_KEY_PREFIX + address, null)
 
@@ -98,7 +156,7 @@ class AppSettings(context: Context) {
         const val MIN_CAMERA_SENSITIVITY = 25
         const val MAX_CAMERA_SENSITIVITY = 400
         val RESOLUTIONS = listOf(720, 900, 1080, 1440, 2160)
-        val FRAME_RATES = listOf(30, 60, 90, 120)
+        val FRAME_RATES = listOf(30, 60, 90, 120, 144)
         const val MIN_BITRATE = 5
         const val MAX_BITRATE = 100
     }

@@ -2,6 +2,8 @@ package com.remotegamestreamer.client
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -72,12 +74,11 @@ fun ConnectionScreen(
                 .padding(horizontal = 24.dp, vertical = 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Box(
-                modifier = Modifier.size(54.dp).background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("OD", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-            }
+            Image(
+                painter = painterResource(R.drawable.omnideck_logo),
+                contentDescription = "OmniDeck logo",
+                modifier = Modifier.size(96.dp),
+            )
             Spacer(Modifier.height(14.dp))
             Text("OmniDeck", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
             Text(
@@ -126,77 +127,6 @@ fun ConnectionScreen(
                 Text("Settings")
             }
         }
-    }
-}
-
-@Composable
-fun SettingsScreen(
-    settings: AppSettings,
-    versionLabel: String,
-    hevcAvailable: Boolean,
-    onBack: () -> Unit,
-    onEditLayout: () -> Unit,
-    onCheckUpdates: () -> Unit,
-    onForgetHosts: () -> Unit,
-) {
-    Column(
-        modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
-            .verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        TextButton(onClick = onBack, modifier = Modifier.heightIn(min = 44.dp)) { Text("‹  Back") }
-        Column(Modifier.padding(start = 4.dp, bottom = 2.dp)) {
-            Text("Settings", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
-            Text("Tune your stream and on-screen controls", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-
-        SettingsSection("Stream", "Video quality and playback") {
-            DropdownSetting("Resolution", AppSettings.RESOLUTIONS.map { "${it}p" }, AppSettings.RESOLUTIONS.indexOf(settings.maxHeight).coerceAtLeast(0)) {
-                settings.maxHeight = AppSettings.RESOLUTIONS[it]
-            }
-            DropdownSetting("Frame rate", AppSettings.FRAME_RATES.map { "$it FPS" }, AppSettings.FRAME_RATES.indexOf(settings.fps).coerceAtLeast(0)) {
-                settings.fps = AppSettings.FRAME_RATES[it]
-            }
-            SliderSetting("Bitrate", settings.bitrateMbps, AppSettings.MIN_BITRATE, AppSettings.MAX_BITRATE, { "$it Mbps" }) {
-                settings.bitrateMbps = it
-            }
-            if (hevcAvailable) {
-                DropdownSetting("Video codec", listOf("H.264 · most compatible", "HEVC · better at low bitrate"), if (settings.hevc) 1 else 0) {
-                    settings.hevc = it == 1
-                }
-            }
-            SwitchSetting("Stream audio", "Send game audio to this phone", settings.sound) { settings.sound = it }
-            SliderSetting("Displayed game area", settings.displayScalePercent, 50, 100, { "$it%" }) {
-                settings.displayScalePercent = it
-            }
-            SwitchSetting("Fill the phone screen", "Stretch video to the display edges", settings.stretchToFill) { settings.stretchToFill = it }
-        }
-
-        SettingsSection("Controls", "Touch layout and camera movement") {
-            SwitchSetting("Lock joystick in place", "Keep the left stick in one position", settings.stickLocked) { settings.stickLocked = it }
-            Text("Set opacity separately for each button in Edit controller layout → Style.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            SliderSetting("Camera left / right", settings.cameraSensitivityPercent,
-                AppSettings.MIN_CAMERA_SENSITIVITY, AppSettings.MAX_CAMERA_SENSITIVITY, { "$it%" }) {
-                settings.cameraSensitivityPercent = it
-            }
-            SliderSetting("Camera up / down", settings.cameraSensitivityYPercent,
-                AppSettings.MIN_CAMERA_SENSITIVITY, AppSettings.MAX_CAMERA_SENSITIVITY, { "$it%" }) {
-                settings.cameraSensitivityYPercent = it
-            }
-            Button(onClick = onEditLayout, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                Text("Edit controller layout")
-            }
-        }
-
-        SettingsSection("App", "Updates and trusted connections") {
-            OutlinedButton(onClick = onCheckUpdates, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                Text("Check for updates · $versionLabel")
-            }
-            OutlinedButton(onClick = onForgetHosts, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                Text("Forget saved PCs")
-            }
-        }
-        Spacer(Modifier.height(8.dp))
     }
 }
 
@@ -286,77 +216,3 @@ private fun EditorTabIcon(title: String, selected: Boolean) {
     }
 }
 
-@Composable
-private fun SettingsSection(title: String, subtitle: String, content: @Composable ColumnScope.() -> Unit) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        shape = MaterialTheme.shapes.medium,
-    ) {
-        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(title, style = MaterialTheme.typography.titleLarge)
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            content()
-        }
-    }
-}
-
-@Composable
-private fun DropdownSetting(label: String, options: List<String>, selected: Int, onSelect: (Int) -> Unit) {
-    var expanded by remember { mutableStateOf(false) }
-    var current by remember { mutableIntStateOf(selected.coerceIn(options.indices)) }
-    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Box {
-            OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                Text(options[current], modifier = Modifier.weight(1f), maxLines = 1)
-                Text("▾")
-            }
-            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                options.forEachIndexed { index, option ->
-                    DropdownMenuItem(text = { Text(option) }, onClick = {
-                        current = index
-                        expanded = false
-                        onSelect(index)
-                    })
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SliderSetting(label: String, initial: Int, min: Int, max: Int, valueText: (Int) -> String, onChange: (Int) -> Unit) {
-    var current by remember { mutableIntStateOf(initial.coerceIn(min, max)) }
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text(label, style = MaterialTheme.typography.bodyMedium)
-            Text(valueText(current), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-        }
-        Slider(value = current.toFloat(), onValueChange = {
-            current = it.toInt().coerceIn(min, max)
-            onChange(current)
-        }, valueRange = min.toFloat()..max.toFloat())
-    }
-}
-
-@Composable
-private fun SwitchSetting(label: String, description: String, initial: Boolean, onChange: (Boolean) -> Unit) {
-    var checked by remember { mutableStateOf(initial) }
-    Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(vertical = 4.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f).padding(end = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(label, style = MaterialTheme.typography.bodyLarge)
-            Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Switch(checked = checked, onCheckedChange = {
-            checked = it
-            onChange(it)
-        })
-    }
-}

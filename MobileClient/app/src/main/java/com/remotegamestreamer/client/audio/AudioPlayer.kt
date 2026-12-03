@@ -12,15 +12,22 @@ import java.net.SocketException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-/** Plays the host's raw stereo PCM with the smallest buffer the device allows. */
+/**
+ * Plays the host's raw stereo PCM. [stabilized] keeps a few times more audio buffered to ride out
+ * Wi-Fi hiccups without crackling; otherwise the smallest buffer the device allows is used.
+ * [gainPercent] is the stream volume, 0 to 150, separate from the phone's media volume.
+ */
 class AudioPlayer(
     private val socket: DatagramSocket,
     private val host: InetAddress,
     sampleRate: Int,
     private val cipher: StreamCipher,
+    stabilized: Boolean = false,
+    gainPercent: Int = 100,
 ) {
     private val track: AudioTrack
     private var thread: Thread? = null
+    private val gain = gainPercent.coerceIn(0, MAX_GAIN_PERCENT) / 100f
     @Volatile private var running = false
 
     init {
@@ -38,7 +45,7 @@ class AudioPlayer(
                     .build(),
             )
             .setAudioFormat(format)
-            .setBufferSizeInBytes(minBuffer)
+            .setBufferSizeInBytes(minBuffer * if (stabilized) STABILIZED_BUFFER_MULTIPLE else 1)
             .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
             .build()
     }
@@ -73,8 +80,22 @@ class AudioPlayer(
             if (seq <= lastSeq) continue
             lastSeq = seq
 
+            if (gain != 1f) applyGain(plain, 8, length - 8)
             // Non-blocking: when the buffer is full, the excess is dropped so delay cannot grow.
             track.write(plain, 8, length - 8, AudioTrack.WRITE_NON_BLOCKING)
+        }
+    }
+
+    /** Scales 16-bit little-endian samples in place, clipping instead of wrapping when boosted. */
+    private fun applyGain(d: ByteArray, offset: Int, length: Int) {
+        var i = offset
+        val end = offset + length - 1
+        while (i < end) {
+            val sample = ((d[i + 1].toInt() shl 8) or (d[i].toInt() and 0xFF)).toShort()
+            val scaled = (sample * gain).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+            d[i] = scaled.toByte()
+            d[i + 1] = (scaled shr 8).toByte()
+            i += 2
         }
     }
 
@@ -86,5 +107,10 @@ class AudioPlayer(
         track.pause()
         track.flush()
         track.release()
+    }
+
+    companion object {
+        const val MAX_GAIN_PERCENT = 150
+        private const val STABILIZED_BUFFER_MULTIPLE = 4
     }
 }
