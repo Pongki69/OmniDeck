@@ -147,8 +147,11 @@ private fun VideoSection(settings: AppSettings, codecs: Set<Int>, modifier: Modi
             Caption("AV1 needs an NVIDIA RTX 40, AMD RX 7000, Intel Arc or newer GPU. If your PC can't encode your choice, it uses the best codec it can.")
         }
         Divider()
-        Segmented("Playback", listOf("Lowest latency", "Smooth"), if (settings.smoothPlayback) 1 else 0) { settings.smoothPlayback = it == 1 }
-        Caption("Lowest latency shows each frame the moment it arrives. Smooth evens out Wi-Fi bunching for up to one frame of extra delay.")
+        Segmented("Playback", listOf("Smooth", "Lowest latency"), if (settings.smoothPlayback) 0 else 1) { settings.smoothPlayback = it == 0 }
+        Caption("Smooth shows exactly one frame per screen refresh, so motion looks even. Lowest latency shows each frame the moment it arrives: about one frame less delay, but can look jumpy on Wi-Fi.")
+        SwitchRow("Recording mode", "Smoothest picture while you record the phone's screen: smooth playback, at most 60 FPS. Turns on by itself on Android 15 and newer.", settings.recordingMode) {
+            settings.recordingMode = it
+        }
         SwitchRow("Performance overlay", "Show FPS, bitrate, decode time and ping while playing", settings.performanceOverlay) {
             settings.performanceOverlay = it
         }

@@ -38,8 +38,13 @@ class AppSettings(context: Context) {
 
     /** True spaces frames evenly for up to one frame of extra delay; false shows each one at once. */
     var smoothPlayback: Boolean
-        get() = prefs.getBoolean("smoothPlayback", false)
+        get() = prefs.getBoolean("smoothPlayback", true)
         set(v) = prefs.edit().putBoolean("smoothPlayback", v).apply()
+
+    /** Steadier playback while the phone records its screen: smooth playback and at most 60 FPS. */
+    var recordingMode: Boolean
+        get() = prefs.getBoolean("recordingMode", false)
+        set(v) = prefs.edit().putBoolean("recordingMode", v).apply()
 
     var performanceOverlay: Boolean
         get() = prefs.getBoolean("performanceOverlay", false)
@@ -104,7 +109,8 @@ class AppSettings(context: Context) {
         return prefs.getString(HUD_PRESET_PREFIX + encodedName, null)?.let(HudLayout::parse)
     }
 
-    fun streamRequest() = Protocol.StreamRequest(maxHeight, fps, bitrateMbps, videoCodec, sound, streamingMode)
+    // Screen recorders capture at 60 FPS; streaming faster while recording only adds load.
+    fun streamRequest() = Protocol.StreamRequest(maxHeight, if (recordingMode) minOf(fps, 60) else fps, bitrateMbps, videoCodec, sound, streamingMode)
 
     /**
      * Picking a streaming mode also sets the matching bitrate and playback, which can still be
@@ -115,7 +121,7 @@ class AppSettings(context: Context) {
         when (mode) {
             Protocol.PROFILE_ULTRA_LOW -> { bitrateMbps = 20; smoothPlayback = false }
             Protocol.PROFILE_HIGH_QUALITY -> { bitrateMbps = 50; smoothPlayback = true }
-            else -> { bitrateMbps = 30; smoothPlayback = false }
+            else -> { bitrateMbps = 30; smoothPlayback = true }
         }
     }
 
@@ -158,6 +164,6 @@ class AppSettings(context: Context) {
         val RESOLUTIONS = listOf(720, 900, 1080, 1440, 2160)
         val FRAME_RATES = listOf(30, 60, 90, 120, 144)
         const val MIN_BITRATE = 5
-        const val MAX_BITRATE = 100
+        const val MAX_BITRATE = 300
     }
 }

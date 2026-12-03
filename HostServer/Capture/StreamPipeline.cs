@@ -14,7 +14,7 @@ public sealed class StreamPipeline : IDisposable
     private volatile MediaSender? _sender;
     private SessionInfo? _active;
 
-    public StreamPipeline(string ffmpeg, GpuEncoder encoder, int output, AudioCapture? audio)
+    public StreamPipeline(string ffmpeg, GpuEncoder encoder, int output, AudioSource? audio)
     {
         _ffmpeg = ffmpeg;
         _encoder = encoder;

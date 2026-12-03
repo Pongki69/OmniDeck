@@ -16,6 +16,7 @@ class VideoRenderSurface(context: Context) : SurfaceView(context), SurfaceHolder
     private val lock = Object()
     private var codec: MediaCodec? = null
     private var outputThread: Thread? = null
+    @Volatile private var pacer: FramePacer? = null
     private var surfaceReady = false
 
     private var mime: String? = null
@@ -40,6 +41,15 @@ class VideoRenderSurface(context: Context) : SurfaceView(context), SurfaceHolder
     private val framesShown = java.util.concurrent.atomic.AtomicInteger()
     private val decodeNanosTotal = java.util.concurrent.atomic.AtomicLong()
     private val submitTimes = LongArray(SUBMIT_SLOTS)
+
+    /** Switches to smooth playback now, even mid-stream (for example when screen recording starts). */
+    fun enableSmoothPacing() {
+        synchronized(lock) {
+            smoothPacing = true
+            val decoder = codec ?: return
+            if (pacer == null) pacer = FramePacer(decoder, streamFps, display?.refreshRate ?: 60f)
+        }
+    }
 
     /** Frames shown and their average decode time in ms since the last call. */
     fun takeStats(): Pair<Int, Float> {
@@ -114,7 +124,7 @@ class VideoRenderSurface(context: Context) : SurfaceView(context), SurfaceHolder
         try {
             val format = MediaFormat.createVideoFormat(type, streamWidth, streamHeight).apply {
                 setInteger(MediaFormat.KEY_PRIORITY, 0) // realtime
-                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, streamWidth * streamHeight)
+                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, streamWidth * streamHeight * 2) // room for keyframes at very high bitrates
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
                 setInteger("vendor.qti-ext-dec-low-latency.enable", 1) // ignored on non-Qualcomm decoders
             }
@@ -126,6 +136,7 @@ class VideoRenderSurface(context: Context) : SurfaceView(context), SurfaceHolder
             decoder.configure(format, holder.surface, null, 0)
             decoder.start()
             codec = decoder
+            pacer = if (smoothPacing) FramePacer(decoder, streamFps, display?.refreshRate ?: 60f) else null
             outputThread = Thread({ outputLoop(decoder) }, "VideoOutput").apply {
                 priority = Thread.MAX_PRIORITY
                 start()
@@ -160,7 +171,6 @@ class VideoRenderSurface(context: Context) : SurfaceView(context), SurfaceHolder
 
     private fun outputLoop(decoder: MediaCodec) {
         val info = MediaCodec.BufferInfo()
-        var lastShowNanos = 0L
         try {
             while (!Thread.currentThread().isInterrupted) {
                 val index = decoder.dequeueOutputBuffer(info, OUTPUT_TIMEOUT_US)
@@ -169,17 +179,9 @@ class VideoRenderSurface(context: Context) : SurfaceView(context), SurfaceHolder
                 val submitted = submitTimes[((info.presentationTimeUs / 16_666) % SUBMIT_SLOTS).toInt()]
                 if (submitted in 1..now) decodeNanosTotal.addAndGet(now - submitted)
                 framesShown.incrementAndGet()
-                if (!smoothPacing) {
-                    decoder.releaseOutputBuffer(index, true) // render immediately
-                } else {
-                    // Hold a frame back until one frame interval after the last, but never let
-                    // the delay build up past two frames.
-                    val interval = 1_000_000_000L / streamFps.coerceAtLeast(1)
-                    var showAt = maxOf(now, lastShowNanos + interval)
-                    if (showAt - now > 2 * interval) showAt = now
-                    lastShowNanos = showAt
-                    decoder.releaseOutputBuffer(index, showAt)
-                }
+                val framePacer = pacer
+                if (framePacer != null) framePacer.offer(index) // shown on a display refresh
+                else decoder.releaseOutputBuffer(index, true)     // shown the moment it is decoded
             }
         } catch (_: IllegalStateException) {
             // Normal path when the codec is stopped.
@@ -198,6 +200,8 @@ class VideoRenderSurface(context: Context) : SurfaceView(context), SurfaceHolder
         codec = null
         outputThread?.interrupt()
         outputThread = null
+        pacer?.stop() // before the decoder stops: its queued frames belong to the decoder
+        pacer = null
         try {
             decoder.stop()
         } catch (_: IllegalStateException) {

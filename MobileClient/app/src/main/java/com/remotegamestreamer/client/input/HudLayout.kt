@@ -79,7 +79,7 @@ class HudLayout {
         Placement(s.defaultX, s.defaultY, 1f, true).apply {
             iconPreset = defaultIcon(id)
             visible = id == "more" || !id.startsWith("drawer")
-            anchorLocked = id == "more"
+            anchorLocked = false
         }
     }
 
@@ -248,7 +248,7 @@ class HudLayout {
                 customLabel = null
                 iconPreset = defaultIcon(id)
                 customSvg = null
-                anchorLocked = id == "more"
+                anchorLocked = false
                 color = 0xFFFFFFFF.toInt()
                 shape = 0
                 opacity = 100
@@ -332,7 +332,8 @@ class HudLayout {
                         String(Base64.getUrlDecoder().decode(f[12]), Charsets.UTF_8).take(16 * 1024)
                     }.getOrNull()
                 }
-                if (f.size >= 14) layout.placement(f[0]).anchorLocked = f[13] == "1"
+                // Field 14 used to pin the More button to a screen edge; buttons now go anywhere.
+                if (f.size >= 14) layout.placement(f[0]).anchorLocked = false
                 if (f.size >= 15 && f[14].isNotEmpty()) {
                     layout.placement(f[0]).drawerId = runCatching {
                         String(Base64.getUrlDecoder().decode(f[14]), Charsets.UTF_8).take(24)

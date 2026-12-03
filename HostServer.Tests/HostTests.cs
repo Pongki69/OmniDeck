@@ -43,6 +43,13 @@ public class ProtocolTests
         Assert.Equal(new Protocol.Hello(123456, 41000, 41001, 1080, 60, 30, Protocol.CodecHevc), Protocol.ReadHello(d));
     }
 
+    [Fact]
+    public void Bitrate_above_255_uses_the_high_byte()
+    {
+        var d = Hex("4F44010140E2010028A029A038043C2C02000100"); // 0x012C = 300 Mbps
+        Assert.Equal(300, Protocol.ReadHello(d).BitrateMbps);
+    }
+
     [Theory]
     [InlineData(false, 0)]
     [InlineData(true, 1)]
@@ -561,7 +568,7 @@ public class StreamNegotiatorTests
 {
     private static readonly StreamDefaults D = new(VideoCodec.H264, 1080, 60, 30, 2560, 1440, HevcAvailable: true, 48000, MouseEnabled: false);
 
-    private static Protocol.Hello Req(ushort maxHeight = 0, byte fps = 0, byte bitrate = 0, byte codec = 0) => new(1, 2, 3, maxHeight, fps, bitrate, codec);
+    private static Protocol.Hello Req(ushort maxHeight = 0, byte fps = 0, ushort bitrate = 0, byte codec = 0) => new(1, 2, 3, maxHeight, fps, bitrate, codec);
 
     [Fact]
     public void Zero_means_host_defaults()
@@ -602,8 +609,8 @@ public class StreamNegotiatorTests
     [Fact]
     public void Out_of_range_requests_are_clamped()
     {
-        var p = StreamNegotiator.Negotiate(Req(100, 255, 255), D);
-        Assert.Equal((640, 360, 144, 150), (p.Width, p.Height, p.Fps, p.BitrateMbps));
+        var p = StreamNegotiator.Negotiate(Req(100, 255, 1000), D);
+        Assert.Equal((640, 360, 144, 300), (p.Width, p.Height, p.Fps, p.BitrateMbps));
     }
 
     [Fact]
@@ -933,6 +940,46 @@ public class EncoderArgsTests
     [InlineData(1366, 767, 1080, 1366, 766)]
     public void Output_size_is_even_and_capped(int w, int h, int max, int ew, int eh) =>
         Assert.Equal((ew, eh), EncoderSelector.FitToMaxHeight(w, h, max));
+}
+
+public class StereoResamplerTests
+{
+    private static byte[] Tone(int frames, Func<int, short> sample)
+    {
+        var d = new byte[frames * 4];
+        for (int i = 0; i < frames; i++)
+        {
+            BinaryPrimitives.WriteInt16LittleEndian(d.AsSpan(i * 4), sample(i));
+            BinaryPrimitives.WriteInt16LittleEndian(d.AsSpan(i * 4 + 2), sample(i));
+        }
+        return d;
+    }
+
+    [Fact]
+    public void Output_length_follows_the_rate_change_across_many_buffers()
+    {
+        var r = new StereoResampler(44100, 48000);
+        var output = new byte[StereoResampler.MaxOutputBytes(441 * 4, 44100, 48000)];
+        int totalFrames = 0;
+        for (int i = 0; i < 100; i++) totalFrames += r.Process(Tone(441, _ => 1000), output) / 4; // 1 s of 44.1 kHz
+        Assert.InRange(totalFrames, 47_990, 48_010);
+    }
+
+    [Fact]
+    public void Joins_between_buffers_have_no_jump()
+    {
+        // A slow ramp split across buffers must stay a smooth ramp: no step larger than the slope.
+        var r = new StereoResampler(44100, 48000);
+        var all = new List<short>();
+        var output = new byte[4096];
+        for (int b = 0; b < 10; b++)
+        {
+            int start = b * 100;
+            int n = r.Process(Tone(100, i => (short)((start + i) * 10)), output);
+            for (int i = 0; i < n; i += 4) all.Add(BinaryPrimitives.ReadInt16LittleEndian(output.AsSpan(i)));
+        }
+        for (int i = 1; i < all.Count; i++) Assert.InRange(all[i] - all[i - 1], 0, 11);
+    }
 }
 
 public class AudioConverterTests

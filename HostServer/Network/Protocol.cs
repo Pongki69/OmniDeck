@@ -30,7 +30,7 @@ public static class Protocol
     public const byte TypeSealed = 0x20;
 
     public const int HeaderSize = 4;
-    public const int HelloSize = 20;   // hdr | pin u32 | videoPort u16 | audioPort u16 (0 = no sound) | maxHeight u16 | fps u8 | bitrateMbps u8 | codec u8 | profile u8 | reserved[2]
+    public const int HelloSize = 20;   // hdr | pin u32 | videoPort u16 | audioPort u16 (0 = no sound) | maxHeight u16 | fps u8 | bitrateMbps low u8 | codec u8 | profile u8 | bitrateMbps high u8 | reserved
     public const int WelcomeSize = 20; // hdr | status u8 | codec u8 | fps u8 | mouseEnabled u8 | token u32 | w u16 | h u16 | sampleRate u32
     public const int InputSize = 12 + ControllerStatePacket.Size; // hdr | token u32 | seq u32 | body
     public const int ByeSize = 8;      // hdr | token u32
@@ -68,7 +68,7 @@ public static class Protocol
     }
 
     /// <summary>For MaxHeight, Fps, BitrateMbps and Codec, 0 means "use the host's default".</summary>
-    public readonly record struct Hello(uint Pin, ushort VideoPort, ushort AudioPort, ushort MaxHeight, byte Fps, byte BitrateMbps, byte Codec, byte Profile = 0);
+    public readonly record struct Hello(uint Pin, ushort VideoPort, ushort AudioPort, ushort MaxHeight, byte Fps, ushort BitrateMbps, byte Codec, byte Profile = 0);
 
     public static Hello ReadHello(ReadOnlySpan<byte> d) => new(
         BinaryPrimitives.ReadUInt32LittleEndian(d[4..]),
@@ -76,7 +76,7 @@ public static class Protocol
         BinaryPrimitives.ReadUInt16LittleEndian(d[10..]),
         BinaryPrimitives.ReadUInt16LittleEndian(d[12..]),
         d[14],
-        d[15],
+        (ushort)(d[15] | d[18] << 8), // bitrate: low byte, high byte in what used to be reserved
         d[16],
         d[17]);
 

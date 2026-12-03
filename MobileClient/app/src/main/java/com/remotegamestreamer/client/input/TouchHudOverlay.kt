@@ -132,6 +132,9 @@ class TouchHudOverlay(
     /** Long-pressing the HUD button asks the host screen to show live layout tools. */
     var onLayoutEditRequested: (() -> Unit)? = null
 
+    /** The Mouse button was tapped but the PC hasn't allowed mouse and keyboard from the phone. */
+    var onRemoteInputUnavailable: (() -> Unit)? = null
+
     /** Tapping the Edit layout button asks the host screen to open the full layout editor. */
     var onFullEditorRequested: (() -> Unit)? = null
     var onPreviewScreenScaleChanged: ((Int) -> Unit)? = null
@@ -349,12 +352,9 @@ class TouchHudOverlay(
     private fun place(c: Control) {
         c.radius = c.spec.radiusDp * c.place.scale * density
         if (width <= 0 || height <= 0) return
-        if (c.spec.id == "more" && c.place.anchorLocked && !editModeEnabled) {
-            c.place.fx = if (c.place.fx < .5f) .07f else .93f
-            c.place.fy = c.place.fy.coerceIn(.12f, .88f)
-        }
-        val marginX = ((c.radius * RESIZE_HANDLE_OFFSET + RESIZE_HANDLE_RADIUS_DP * density) / width).coerceAtMost(.45f)
-        val marginY = ((c.radius * RESIZE_HANDLE_OFFSET + RESIZE_HANDLE_RADIUS_DP * density) / height).coerceAtMost(.45f)
+        // Any button can go anywhere, right up to the screen edge, as long as all of it stays on screen.
+        val marginX = (c.radius / width).coerceAtMost(.45f)
+        val marginY = (c.radius / height).coerceAtMost(.45f)
         c.place.fx = c.place.fx.coerceIn(marginX, 1f - marginX)
         c.place.fy = c.place.fy.coerceIn(marginY, 1f - marginY)
         c.cx = c.place.fx * width
@@ -415,8 +415,9 @@ class TouchHudOverlay(
         hudHidden && c.spec.id != "hud" -> false
         c.spec.kind == ControlKind.RIGHT_STICK -> !touchDragCameraEnabled
         c.spec.kind == ControlKind.GROUP_TOGGLE -> true
-        c.place.drawerId != null || c.place.inMore -> (editModeEnabled || (expandedDrawerId == (c.place.drawerId ?: "more") && menuExpansion > .02f)) && (editModeEnabled || touchpadAvailable || (c.spec.kind != ControlKind.TOUCHPAD_TOGGLE && c.spec.kind != ControlKind.KEYBOARD))
-        else -> editModeEnabled || touchpadAvailable || (c.spec.kind != ControlKind.TOUCHPAD_TOGGLE && c.spec.kind != ControlKind.KEYBOARD)
+        // Mouse and Keyboard always show; if the PC hasn't allowed them, tapping says how to.
+        c.place.drawerId != null || c.place.inMore -> editModeEnabled || (expandedDrawerId == (c.place.drawerId ?: "more") && menuExpansion > .02f)
+        else -> true
     }
 
     private fun isUsable(c: Control) = isShown(c) && c.place.visible
@@ -623,7 +624,7 @@ class TouchHudOverlay(
             ControlKind.GROUP_TOGGLE -> animateDrawer(!(drawerOpen && expandedDrawerId == b.spec.id), b.spec.id)
             ControlKind.HUD_TOGGLE -> Unit
             ControlKind.RIGHT_STICK -> Unit
-            ControlKind.TOUCHPAD_TOGGLE -> touchpadMode = !touchpadMode
+            ControlKind.TOUCHPAD_TOGGLE -> if (touchpadAvailable) touchpadMode = !touchpadMode else onRemoteInputUnavailable?.invoke()
             ControlKind.LEFT_TRIGGER -> synchronized(this) { leftTrigger = 255 }
             ControlKind.RIGHT_TRIGGER -> synchronized(this) { rightTrigger = 255 }
             ControlKind.BIT -> synchronized(this) { buttonsMask = buttonsMask or b.spec.bit }
@@ -706,13 +707,6 @@ class TouchHudOverlay(
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                if (e.actionMasked == MotionEvent.ACTION_UP && selected?.spec?.id == "more" && selected?.place?.anchorLocked == true) {
-                    selected?.place?.apply {
-                        fx = if (fx < .5f) .07f else .93f
-                        fy = fy.coerceIn(.12f, .88f)
-                    }
-                    placeControls()
-                }
                 resizeGesture = false
                 screenResizeGesture = false
             }

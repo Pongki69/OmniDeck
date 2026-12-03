@@ -62,6 +62,18 @@ class StreamActivity : Activity() {
     private var gamepadPresent = false
     private val inputManager by lazy { getSystemService(Context.INPUT_SERVICE) as android.hardware.input.InputManager }
 
+    /**
+     * Android 15+ says when this screen is being recorded. Recording makes the phone copy every
+     * frame into a video as well, so showing frames the moment they decode looks jumpy in the
+     * recording: switch to smooth playback for the rest of the session.
+     */
+    private val recordingListener = java.util.function.Consumer<Int> { state ->
+        if (Build.VERSION.SDK_INT >= 35 && state == WindowManager.SCREEN_RECORDING_STATE_VISIBLE && !video.smoothPacing) {
+            video.enableSmoothPacing()
+            Toast.makeText(this, "Screen recording: switched to smooth playback", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     /** Bluetooth and USB (OTG) controllers both appear here as standard gamepads. */
     private val gamepadListener = object : android.hardware.input.InputManager.InputDeviceListener {
         override fun onInputDeviceAdded(deviceId: Int) = onGamepadsChanged()
@@ -133,9 +145,14 @@ class StreamActivity : Activity() {
         hud.onCameraSensitivityRequested = ::showCameraSensitivityDialog
         hud.onLayoutEditRequested = ::showLiveLayoutEditor
         hud.onFullEditorRequested = ::openFullEditor
+        hud.onRemoteInputUnavailable = ::showRemoteInputHint
         inputManager.registerInputDeviceListener(gamepadListener, null)
         gamepadPresent = isGamepadConnected()
         if (gamepadPresent) hud.setTouchControlsHidden(true)
+        if (Build.VERSION.SDK_INT >= 35) {
+            val state = windowManager.addScreenRecordingCallback(mainExecutor, recordingListener)
+            recordingListener.accept(state)
+        }
 
         remoteKeyboard = RemoteKeyboardView(this).apply {
             onText = { text -> keyboard?.send(text, Protocol.KEY_NONE) }
@@ -172,7 +189,7 @@ class StreamActivity : Activity() {
                     return
                 }
                 session = client
-                video.smoothPacing = settings.smoothPlayback
+                video.smoothPacing = settings.smoothPlayback || settings.recordingMode
                 video.configure(welcome.codec, welcome.width, welcome.height, welcome.fps)
                 if (welcome.codec != request.codec) {
                     val names = mapOf(Protocol.VIDEO_H264 to "H.264", Protocol.VIDEO_HEVC to "HEVC", Protocol.VIDEO_AV1 to "AV1")
@@ -220,12 +237,22 @@ class StreamActivity : Activity() {
         }
     }
 
+    /** Mouse and Keyboard are off on the PC by default, for safety. Say how to turn them on. */
+    private fun showRemoteInputHint() {
+        Toast.makeText(
+            this,
+            "On the PC, tick \"Allow mouse and keyboard from phone\", then reconnect to use the mouse and keyboard.",
+            Toast.LENGTH_LONG,
+        ).show()
+    }
+
     /**
      * Opens or closes the phone's own keyboard over the game. Keys go straight to the focused
      * PC window as they are typed; click the field with the mouse button first.
      */
     private fun toggleRemoteKeyboard() {
-        if (keyboard == null || !keyboardAllowed) return
+        if (keyboard == null) return
+        if (!keyboardAllowed) { showRemoteInputHint(); return }
         val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
         val showing = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
             window.decorView.rootWindowInsets?.isVisible(android.view.WindowInsets.Type.ime()) == true
@@ -493,6 +520,7 @@ class StreamActivity : Activity() {
 
     override fun onDestroy() {
         runCatching { inputManager.unregisterInputDeviceListener(gamepadListener) }
+        if (Build.VERSION.SDK_INT >= 35) runCatching { windowManager.removeScreenRecordingCallback(recordingListener) }
         if (editorOpen) LiveLayoutSession.onLeftApp = null
         sensitivityDialog?.dismiss()
         if (::hud.isInitialized) hud.setStreamConnected(false)

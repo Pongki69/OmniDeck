@@ -11,12 +11,14 @@ public sealed record StreamDefaults(
 /// <summary>Turns the phone's requested settings into what will actually be streamed.</summary>
 public static class StreamNegotiator
 {
+    public const int MaxBitrateMbps = 300;
+
     public static StreamParameters Negotiate(Protocol.Hello hello, StreamDefaults d)
     {
         int requestedFps = hello.Fps == 0 ? d.Fps : Math.Clamp((int)hello.Fps, 15, 144);
         // Desktop capture only gets new frames at the monitor's refresh rate.
         int fps = d.DisplayHz > 0 ? Math.Min(requestedFps, d.DisplayHz) : requestedFps;
-        int bitrate = hello.BitrateMbps == 0 ? d.BitrateMbps : Math.Clamp((int)hello.BitrateMbps, 2, 150);
+        int bitrate = hello.BitrateMbps == 0 ? d.BitrateMbps : Math.Clamp((int)hello.BitrateMbps, 2, MaxBitrateMbps);
         int maxHeight = hello.MaxHeight == 0 ? d.MaxHeight : Math.Clamp((int)hello.MaxHeight, 360, 2160);
 
         VideoCodec requested = hello.Codec switch

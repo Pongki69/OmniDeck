@@ -95,6 +95,7 @@ object Protocol {
             put(request.bitrateMbps.toByte())
             put(when (request.codec) { VIDEO_HEVC -> CODEC_HEVC; VIDEO_AV1 -> CODEC_AV1; else -> CODEC_H264 })
             put(request.profile.toByte())
+            put((request.bitrateMbps shr 8).toByte()) // high byte: bitrates above 255 Mbps
         }.array()
 
     fun buildKeyRequest(): ByteArray = buffer(KEY_REQUEST_SIZE).apply { putHeader(TYPE_KEY_REQUEST) }.array()

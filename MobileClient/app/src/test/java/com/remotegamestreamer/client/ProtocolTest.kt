@@ -56,6 +56,12 @@ class ProtocolTest {
     }
 
     @Test
+    fun bitrateAbove255MatchesHostLayout() {
+        val request = Protocol.StreamRequest(1080, 60, 300, Protocol.VIDEO_HEVC, true)
+        assertEquals("4F44010140E2010028A029A038043C2C02000100", Protocol.buildHello(123456, 41000, 41001, request).toHex())
+    }
+
+    @Test
     fun helloCarriesAv1AndTheStreamingMode() {
         val request = Protocol.StreamRequest(1080, 60, 30, Protocol.VIDEO_AV1, true, Protocol.PROFILE_ULTRA_LOW)
         val hello = Protocol.buildHello(123456, 41000, 41001, request)
