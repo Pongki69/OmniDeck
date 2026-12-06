@@ -21,7 +21,7 @@ class KeyboardSender(
 ) {
     enum class Result { SENT, REFUSED, NO_ANSWER }
 
-    private class Job(val text: String, val key: Int)
+    private class Job(val text: String, val key: Int, val modifiers: Int)
 
     private val queue = LinkedBlockingQueue<Job>()
     @Volatile private var running = true
@@ -38,10 +38,16 @@ class KeyboardSender(
         start()
     }
 
-    /** Long text (a paste) is split to fit one message each; [key] follows the last piece. */
-    fun send(text: String, key: Int) {
+    /**
+     * Long text (a paste) is split to fit one message each; [key] follows the last piece.
+     * [modifiers] (Protocol.MOD_*) apply to [key], or to a single character typed with no key.
+     */
+    fun send(text: String, key: Int, modifiers: Int = 0) {
         val pieces = text.chunked(Protocol.MAX_KEYBOARD_CHARS).ifEmpty { listOf("") }
-        pieces.forEachIndexed { i, piece -> queue.add(Job(piece, if (i == pieces.lastIndex) key else Protocol.KEY_NONE)) }
+        pieces.forEachIndexed { i, piece ->
+            val last = i == pieces.lastIndex
+            queue.add(Job(piece, if (last) key else Protocol.KEY_NONE, if (last) modifiers else 0))
+        }
     }
 
     private fun loop() {
@@ -66,7 +72,7 @@ class KeyboardSender(
     }
 
     private fun deliver(id: Int, job: Job): Result {
-        val bytes = keys.clientToHost.seal(Protocol.buildKeyboard(token, id, job.text, job.key))
+        val bytes = keys.clientToHost.seal(Protocol.buildKeyboard(token, id, job.text, job.key, job.modifiers))
         val buffer = ByteArray(128)
         val plain = ByteArray(64)
         val reply = DatagramPacket(buffer, buffer.size)

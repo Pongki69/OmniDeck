@@ -1,169 +1,463 @@
 <Window x:Class="RemoteGameStreamer.Host.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:ui="clr-namespace:RemoteGameStreamer.Host.UI"
         Title="OmniDeck" Icon="Assets/omnideck.ico"
-        Width="1060" Height="700" MinWidth="880" MinHeight="580"
-        WindowStartupLocation="CenterScreen" WindowStyle="None"
-        Background="{StaticResource Page}" FontFamily="Segoe UI">
+        Width="1280" Height="800" MinWidth="480" MinHeight="540"
+        WindowStartupLocation="CenterScreen" WindowStyle="None" UseLayoutRounding="True"
+        Background="{StaticResource Page}" FontFamily="Segoe UI Variable Text, Segoe UI"
+        Typography.NumeralAlignment="Tabular">
 
     <WindowChrome.WindowChrome>
-        <WindowChrome CaptionHeight="60" ResizeBorderThickness="6" GlassFrameThickness="0" CornerRadius="0" UseAeroCaptionButtons="False" />
+        <WindowChrome CaptionHeight="76" ResizeBorderThickness="6" GlassFrameThickness="0" CornerRadius="0" UseAeroCaptionButtons="False" />
     </WindowChrome.WindowChrome>
 
+    <Window.Resources>
+        <!-- Page headline, like a console dashboard: big statement, quiet subtitle. -->
+        <Style x:Key="PageHeadline" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource Text}" />
+            <Setter Property="FontSize" Value="30" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+        </Style>
+        <!-- One step of the pairing checklist: a numbered mint disc, the text, a hairline under it (none on the last). -->
+        <Style x:Key="GuideStep" TargetType="ContentControl">
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="BorderBrush" Value="{StaticResource Rim}" />
+            <Setter Property="BorderThickness" Value="0,0,0,1" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ContentControl">
+                        <Border BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" Padding="0,11">
+                            <DockPanel>
+                                <Grid DockPanel.Dock="Left" Width="24" Height="24" Margin="0,0,14,0" VerticalAlignment="Top">
+                                    <Ellipse Fill="{StaticResource AccentContainer}" Stroke="#4078F0C8" StrokeThickness="1" />
+                                    <TextBlock Text="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" Foreground="{StaticResource AccentText}" FontSize="12" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-1,0,0" />
+                                </Grid>
+                                <TextBlock Text="{Binding Content, RelativeSource={RelativeSource TemplatedParent}}" Foreground="{StaticResource TabText}" FontSize="14" TextWrapping="Wrap" VerticalAlignment="Center" />
+                            </DockPanel>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <!-- Click-to-copy values (address, VPN, PIN). -->
+        <Style x:Key="CopyChip" TargetType="Button" BasedOn="{StaticResource Ghost}">
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="Padding" Value="8,4" />
+            <Setter Property="Margin" Value="-8,0,-8,0" />
+        </Style>
+        <Style x:Key="PinPanel" TargetType="Button" BasedOn="{StaticResource Action}">
+            <Setter Property="Background" Value="{StaticResource AccentContainer}" />
+            <Setter Property="BorderBrush" Value="{StaticResource AccentContainer}" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="Padding" Value="18,14" />
+        </Style>
+        <Style x:Key="CopyGlyph" TargetType="TextBlock">
+            <Setter Property="Text" Value="&#xE8C8;" />
+            <Setter Property="FontFamily" Value="{StaticResource Icons}" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="Foreground" Value="{StaticResource Dim}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Margin" Value="10,0,0,0" />
+        </Style>
+        <Style x:Key="StepNumber" TargetType="Border">
+            <Setter Property="Width" Value="20" />
+            <Setter Property="Height" Value="20" />
+            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="Background" Value="{StaticResource AccentSoft}" />
+            <Setter Property="VerticalAlignment" Value="Top" />
+            <Setter Property="Margin" Value="0,0,10,0" />
+        </Style>
+        <Style x:Key="StepText" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource Text}" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="LineHeight" Value="18" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+            <Setter Property="Margin" Value="0,2,0,0" />
+        </Style>
+        <Style x:Key="LogButton" TargetType="Button" BasedOn="{StaticResource Action}">
+            <Setter Property="Padding" Value="10,5" />
+            <Setter Property="MinHeight" Value="30" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Margin" Value="8,0,0,6" />
+        </Style>
+        <!-- Square icon button for compact toolbars (log tools). -->
+        <Style x:Key="IconButton" TargetType="Button" BasedOn="{StaticResource Ghost}">
+            <Setter Property="FontFamily" Value="{StaticResource Icons}" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="Foreground" Value="{StaticResource Muted}" />
+            <Setter Property="Width" Value="32" />
+            <Setter Property="Height" Value="32" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Margin" Value="2,0,0,0" />
+            <Setter Property="MinWidth" Value="{DynamicResource TargetMinHeight}" />
+        </Style>
+        <!-- Log level filter: a small pill with a count. -->
+        <Style x:Key="LogFilter" TargetType="RadioButton" BasedOn="{StaticResource Tab}">
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Padding" Value="10,4" />
+            <Setter Property="Margin" Value="0,0,4,0" />
+        </Style>
+        <!-- Compact host-control row (left column). -->
+        <Style x:Key="StepRow" TargetType="DockPanel">
+            <Setter Property="Margin" Value="0,0,0,8" />
+        </Style>
+    </Window.Resources>
+
     <Border x:Name="Root" BorderBrush="{StaticResource Rim}" BorderThickness="1">
-        <Grid>
+        <Grid x:Name="Shell">
             <Grid.RowDefinitions>
-                <RowDefinition Height="60" />
+                <RowDefinition Height="76" />
                 <RowDefinition Height="*" />
             </Grid.RowDefinitions>
 
-            <!-- Title bar -->
-            <Grid Margin="18,0,0,0">
-                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <Image Source="Assets/omnideck.png" Width="34" Height="34" />
-                    <TextBlock Text="OmniDeck" Foreground="{StaticResource Text}" FontSize="20" FontWeight="SemiBold" Margin="12,0,0,0" VerticalAlignment="Center" />
-                    <Border x:Name="StatusPill" CornerRadius="11" Padding="11,3" Margin="16,0,0,0" VerticalAlignment="Center">
-                        <TextBlock x:Name="StatusText" Foreground="#071433" FontSize="12" FontWeight="SemiBold" />
-                    </Border>
+            <!-- ======================= Header: brand, console tabs, status, window buttons ======================= -->
+            <!-- The whole header drags the window; its controls opt out of the caption. -->
+            <Grid x:Name="Header">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <Border Grid.ColumnSpan="3" Height="1" VerticalAlignment="Bottom" Background="{StaticResource Rim}" />
+                <StackPanel x:Name="BrandPanel" Orientation="Horizontal" Margin="28,0,28,0" VerticalAlignment="Center">
+                    <!-- Diamond mark: an outlined diamond around a filled one, in the accent -->
+                    <Grid Width="28" Height="28" VerticalAlignment="Center">
+                        <Path Data="M14,1.5 L26.5,14 L14,26.5 L1.5,14 Z" Stroke="{StaticResource Accent}" StrokeThickness="2.2" StrokeLineJoin="Round" />
+                        <Path Data="M14,8.5 L19.5,14 L14,19.5 L8.5,14 Z" Fill="{StaticResource Accent}" />
+                    </Grid>
+                    <TextBlock x:Name="BrandText" Text="OmniDeck" Foreground="{StaticResource Text}" FontSize="19" FontWeight="Bold" Margin="14,0,0,1" VerticalAlignment="Center" />
                 </StackPanel>
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top">
-                    <Button x:Name="UpdateButton" Style="{StaticResource Action}" Visibility="Collapsed" WindowChrome.IsHitTestVisibleInChrome="True" Click="OnInstallUpdate" Padding="12,5" Margin="0,8,10,0" />
-                    <Button Style="{StaticResource WindowButton}" Content="&#x2014;" WindowChrome.IsHitTestVisibleInChrome="True" Click="OnMinimize" ToolTip="Minimize" />
-                    <Button Style="{StaticResource WindowButton}" Content="&#x25A1;" WindowChrome.IsHitTestVisibleInChrome="True" Click="OnMaximize" ToolTip="Maximize" />
-                    <Button Style="{StaticResource WindowButton}" Content="&#x2715;" WindowChrome.IsHitTestVisibleInChrome="True" Click="OnClose" ToolTip="Close" />
+
+                <!-- Tabs: plain text with a mint underline that slides to the chosen page (LB / RB or Ctrl+Tab page through them). -->
+                <Grid x:Name="TabArea" Grid.Column="1">
+                <Border x:Name="TabIndicator" Height="3" CornerRadius="1.5" Background="{StaticResource Accent}" VerticalAlignment="Bottom" HorizontalAlignment="Left" Width="0" IsHitTestVisible="False">
+                    <Border.RenderTransform><TranslateTransform x:Name="TabIndicatorShift" /></Border.RenderTransform>
+                    <Border.Effect><DropShadowEffect Color="#78F0C8" BlurRadius="14" ShadowDepth="0" Opacity="0.75" /></Border.Effect>
+                </Border>
+                <StackPanel x:Name="TabStrip" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Left" WindowChrome.IsHitTestVisibleInChrome="True">
+                    <RadioButton x:Name="NavHome" Style="{StaticResource TopTab}" Tag="&#xE80F;" Content="Home" GroupName="Nav" IsChecked="True" Checked="OnNavigate" />
+                    <RadioButton x:Name="NavLibrary" Style="{StaticResource TopTab}" Tag="&#xE8F1;" Content="Library" GroupName="Nav" Checked="OnNavigate" />
+                    <RadioButton x:Name="NavStats" Style="{StaticResource TopTab}" Tag="&#xE9D2;" Content="Stats" GroupName="Nav" Checked="OnNavigate" />
+                    <RadioButton x:Name="NavStream" Style="{StaticResource TopTab}" Tag="&#xE7F4;" Content="Stream" GroupName="Nav" Checked="OnNavigate" />
+                    <RadioButton x:Name="NavPerformance" Style="{StaticResource TopTab}" Tag="&#xE9D9;" Content="Performance" GroupName="Nav" Checked="OnNavigate" />
+                    <RadioButton x:Name="NavSettings" Style="{StaticResource TopTab}" Tag="&#xE713;" Content="Settings" GroupName="Nav" Checked="OnNavigate" />
+                </StackPanel>
+                </Grid>
+
+                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Stretch">
+                    <StackPanel x:Name="HeaderStatus" Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock x:Name="ActiveGameText" Foreground="{StaticResource Muted}" FontSize="12" Margin="0,0,12,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="260" />
+                        <Border x:Name="StatusPill" Padding="14,0,16,0" MinHeight="38" CornerRadius="19" Margin="0,0,12,0" VerticalAlignment="Center" BorderThickness="1" BorderBrush="{StaticResource Rim}" Background="{StaticResource Card}">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Ellipse x:Name="StatusDot" Width="8" Height="8" Margin="0,1,10,0" VerticalAlignment="Center" />
+                                <TextBlock x:Name="StatusText" FontSize="13.5" Foreground="{StaticResource TabText}" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Border>
+                        <!-- Controller badge: shown while a controller is connected; accent while controller mode is on -->
+                        <Border x:Name="PadBadge" Visibility="Collapsed" CornerRadius="13" Padding="9,4,10,5" Margin="0,0,10,0" VerticalAlignment="Center"
+                                Background="{StaticResource CardRaised}" BorderBrush="{StaticResource Rim}" BorderThickness="1">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock x:Name="PadBadgeGlyph" Text="&#xE7FC;" FontFamily="{StaticResource Icons}" FontSize="13" Foreground="{StaticResource Muted}" VerticalAlignment="Center" />
+                                <TextBlock x:Name="PadBadgeText" Text="Controller" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource Muted}" Margin="6,0,7,1" VerticalAlignment="Center" />
+                                <ContentControl x:Name="PadBattery" Focusable="False" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Border>
+                        <!-- One badge for the version: it turns into the update button when a newer one is ready. -->
+                        <Border x:Name="BrandVersion" Margin="0,0,14,0" VerticalAlignment="Center">
+                            <TextBlock x:Name="BrandVersionText" Foreground="{StaticResource Dim}" FontSize="12" />
+                        </Border>
+                        <Button x:Name="UpdateButton" Style="{StaticResource TitlePill}" Visibility="Collapsed" WindowChrome.IsHitTestVisibleInChrome="True" Click="OnInstallUpdate" Margin="0,0,10,0" VerticalAlignment="Center" />
+                        <Button x:Name="QuickMenuButton" Style="{StaticResource TitlePill}" WindowChrome.IsHitTestVisibleInChrome="True" Click="OnOpenQuickMenu" Margin="0,0,14,0" VerticalAlignment="Center"
+                                ToolTip="Quick menu (Y on a controller, the Xbox button, or Ctrl+G)" AutomationProperties.Name="Quick menu">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xE700;" FontFamily="{StaticResource Icons}" FontSize="14" Margin="0,1,9,0" VerticalAlignment="Center" />
+                                <TextBlock x:Name="QuickMenuLabel" Text="Quick menu" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Top">
+                        <Button x:Name="FullscreenButton" Style="{StaticResource WindowButton}" FontSize="12" Content="&#xE740;"
+                                WindowChrome.IsHitTestVisibleInChrome="True" Click="OnToggleFullscreen" ToolTip="Full screen (F11)" AutomationProperties.Name="Full screen" />
+                        <Button Style="{StaticResource WindowButton}" Content="&#xE921;" WindowChrome.IsHitTestVisibleInChrome="True" Click="OnMinimize" ToolTip="Minimize" AutomationProperties.Name="Minimize" />
+                        <Button x:Name="MaximizeButton" Style="{StaticResource WindowButton}" Content="&#xE922;" WindowChrome.IsHitTestVisibleInChrome="True" Click="OnMaximize" ToolTip="Maximize" AutomationProperties.Name="Maximize" />
+                        <Button Style="{StaticResource CloseButton}" Content="&#xE8BB;" WindowChrome.IsHitTestVisibleInChrome="True" Click="OnClose" ToolTip="Close" AutomationProperties.Name="Close" />
+                    </StackPanel>
                 </StackPanel>
             </Grid>
 
-            <Grid Grid.Row="1" Margin="18,0,18,18">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="320" />
-                    <ColumnDefinition Width="16" />
-                    <ColumnDefinition Width="*" />
-                </Grid.ColumnDefinitions>
+            <!-- ======================= Pages ======================= -->
+            <Grid x:Name="Main" Grid.Row="1">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <Grid x:Name="Workspace" Margin="24,16,24,0">
+                    <!-- ======================= Stream page ======================= -->
+                    <!-- "From your PC. To your phone.": the pairing card beside the live stream and host cards,
+                         then recent games and the log. Narrow windows stack everything in one column. -->
+                    <ScrollViewer x:Name="StreamScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+                        <StackPanel Margin="0,0,8,24">
+                            <DockPanel Margin="0,6,0,24">
+                                <Border x:Name="ConnectBadge" DockPanel.Dock="Right" VerticalAlignment="Center" Background="Transparent">
+                                    <StackPanel Orientation="Horizontal">
+                                        <Ellipse x:Name="ConnectDot" Width="9" Height="9" Margin="0,1,9,0" VerticalAlignment="Center" />
+                                        <TextBlock x:Name="ConnectBadgeText" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Border>
+                                <TextBlock Text="From your PC. To your phone." Style="{StaticResource PageHeadline}" />
+                            </DockPanel>
 
-                <!-- Pairing -->
-                <Border Style="{StaticResource CardBorder}">
-                    <DockPanel LastChildFill="False">
-                        <TextBlock DockPanel.Dock="Top" Text="Connect your phone" Foreground="{StaticResource Text}" FontSize="16" FontWeight="SemiBold" />
-                        <TextBlock DockPanel.Dock="Top" Text="Enter these in the OmniDeck app." Foreground="{StaticResource Muted}" FontSize="13" Margin="0,4,0,0" />
+                            <Grid x:Name="StreamPage">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition x:Name="PairColumn" Width="35*" MinWidth="360" />
+                                    <ColumnDefinition x:Name="StreamGap" Width="22" />
+                                    <ColumnDefinition x:Name="MainColumn" Width="65*" />
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition x:Name="StreamRow1" Height="0" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
 
-                        <TextBlock DockPanel.Dock="Top" Text="PC ADDRESS" Style="{StaticResource Caption}" Margin="0,24,0,4" />
-                        <TextBlock DockPanel.Dock="Top" x:Name="AddressText" Text="&#x2014;" Foreground="{StaticResource Text}" FontSize="26" FontWeight="SemiBold" />
-                        <TextBlock DockPanel.Dock="Top" x:Name="OtherAddressesText" Foreground="{StaticResource Muted}" FontSize="12" Margin="0,4,0,0" TextWrapping="Wrap" />
+                                <!-- 01 / Connect your phone -->
+                                <Border x:Name="PairCard" Style="{StaticResource CardBorder}" Padding="26,24,26,24">
+                                    <StackPanel>
+                                        <TextBlock Text="01  /  CONNECT YOUR PHONE" Foreground="{StaticResource AccentText}" FontSize="11" FontWeight="Bold" />
+                                        <TextBlock x:Name="ConnectTitle" Text="Your console is ready." Foreground="{StaticResource Text}" FontSize="24" FontWeight="SemiBold" Margin="0,12,0,0" TextWrapping="Wrap" />
+                                        <TextBlock x:Name="ConnectHint" Text="Enter these details in the OmniDeck phone app. Click a value to copy it." Style="{StaticResource Hint}" FontSize="13.5" Margin="0,8,0,10" />
 
-                        <TextBlock DockPanel.Dock="Top" Text="PIN" Style="{StaticResource Caption}" Margin="0,24,0,4" />
-                        <TextBlock DockPanel.Dock="Top" x:Name="PinText" Text="------" Foreground="{StaticResource Accent}" FontSize="44" FontWeight="Bold" FontFamily="Consolas" />
+                                        <Button x:Name="AddressButton" Style="{StaticResource CopyChip}" Click="OnCopyAddress" ToolTip="Copy PC address" AutomationProperties.Name="Copy PC address" Padding="8,12">
+                                            <DockPanel>
+                                                <TextBlock DockPanel.Dock="Right" Style="{StaticResource CopyGlyph}" />
+                                                <TextBlock x:Name="AddressText" DockPanel.Dock="Right" Text="&#x2014;" Foreground="{StaticResource Text}" FontSize="15" FontWeight="SemiBold" />
+                                                <TextBlock Text="PC address" Foreground="{StaticResource Muted}" FontSize="14" />
+                                            </DockPanel>
+                                        </Button>
+                                        <StackPanel x:Name="OtherAddressPanel" Margin="0,4,0,0" />
 
-                        <Border DockPanel.Dock="Top" x:Name="ProblemBox" Visibility="Collapsed" Background="#3A1530" BorderBrush="#FF6B8A" BorderThickness="1" CornerRadius="8" Padding="12" Margin="0,20,0,0">
-                            <TextBlock x:Name="ProblemText" Foreground="#FFD5DE" FontSize="13" TextWrapping="Wrap" />
-                        </Border>
+                                        <Button x:Name="PinButton" Style="{StaticResource PinPanel}" Click="OnCopyPin" ToolTip="Copy PIN" AutomationProperties.Name="Copy PIN" Margin="0,12,0,0">
+                                            <DockPanel>
+                                                <TextBlock DockPanel.Dock="Right" Style="{StaticResource CopyGlyph}" VerticalAlignment="Bottom" Margin="10,0,0,8" />
+                                                <StackPanel>
+                                                    <TextBlock Text="PAIRING PIN" Foreground="{StaticResource AccentText}" FontSize="11" FontWeight="Bold" />
+                                                    <TextBlock x:Name="PinText" Text="------" Foreground="{StaticResource Text}" FontFamily="{StaticResource Mono}" FontSize="40" FontWeight="Bold" Margin="0,6,0,0" />
+                                                </StackPanel>
+                                            </DockPanel>
+                                        </Button>
 
-                        <Button DockPanel.Dock="Bottom" x:Name="ServerButton" Style="{StaticResource Action}" Click="OnServerToggle" Padding="14,11">
-                            <TextBlock x:Name="ServerButtonText" Text="Stop server" FontWeight="SemiBold" />
-                        </Button>
+                                        <Border x:Name="ProblemBox" Visibility="Collapsed" Background="{StaticResource DangerSoft}" BorderBrush="#66FF5C7A" BorderThickness="1" CornerRadius="{StaticResource TileRadius}" Padding="12,10" Margin="0,12,0,2">
+                                            <DockPanel>
+                                                <TextBlock DockPanel.Dock="Left" Text="&#xEA39;" FontFamily="{StaticResource Icons}" Foreground="{StaticResource DangerText}" FontSize="14" Margin="0,1,10,0" />
+                                                <TextBlock x:Name="ProblemText" Foreground="{StaticResource Text}" FontSize="12.5" TextWrapping="Wrap" />
+                                            </DockPanel>
+                                        </Border>
 
-                        <TextBlock DockPanel.Dock="Bottom" Text="For logging in. Tick before connecting, turn off when done." Foreground="{StaticResource Muted}" FontSize="12" TextWrapping="Wrap" Margin="0,4,0,14" />
-                        <CheckBox DockPanel.Dock="Bottom" x:Name="RemoteInputBox" Content="Allow mouse and keyboard from phone" Foreground="{StaticResource Text}" FontSize="13" Click="OnRemoteInputToggle" />
+                                        <StackPanel x:Name="GuideCard" Margin="0,20,0,0">
+                                        <ContentControl Style="{StaticResource GuideStep}" Tag="1" Content="Put both devices on the same Wi-Fi, or Tailscale on both." />
+                                        <ContentControl Style="{StaticResource GuideStep}" Tag="2" Content="Open OmniDeck on your phone and pair with the PIN." />
+                                        <ContentControl Style="{StaticResource GuideStep}" Tag="3" Content="Launch a game from your Library." BorderThickness="0" />
+                                    </StackPanel>
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- Live stream and host cards -->
+                                <StackPanel x:Name="MainStack" Grid.Column="2">
+                                    <Border x:Name="MetricsCard" Style="{StaticResource CardBorder}" Padding="26,24,26,24">
+                                        <StackPanel>
+                                            <DockPanel>
+                                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <TextBlock x:Name="LiveText" FontSize="14" VerticalAlignment="Center" Margin="0,0,12,0" />
+                                                    <!-- Radar: two rings ripple out from the status dot while the host is waiting or streaming -->
+                                                    <Grid x:Name="LiveRadar" Width="34" Height="34" VerticalAlignment="Center">
+                                                        <Ellipse x:Name="LiveRing1" Stroke="{Binding Fill, ElementName=LiveDot}" StrokeThickness="1.5" Opacity="0" RenderTransformOrigin="0.5,0.5"><Ellipse.RenderTransform><ScaleTransform /></Ellipse.RenderTransform></Ellipse>
+                                                        <Ellipse x:Name="LiveRing2" Stroke="{Binding Fill, ElementName=LiveDot}" StrokeThickness="1.5" Opacity="0" RenderTransformOrigin="0.5,0.5"><Ellipse.RenderTransform><ScaleTransform /></Ellipse.RenderTransform></Ellipse>
+                                                        <Ellipse Width="16" Height="16" Fill="{Binding Fill, ElementName=LiveDot}" Opacity="0.18" />
+                                                        <Ellipse x:Name="LiveDot" Width="9" Height="9" />
+                                                    </Grid>
+                                                </StackPanel>
+                                                <TextBlock Text="Live stream" Foreground="{StaticResource Text}" FontSize="20" FontWeight="SemiBold" />
+                                            </DockPanel>
+                                            <DockPanel Margin="0,14,0,0">
+                                                <Button DockPanel.Dock="Right" x:Name="EndStreamButton" Style="{StaticResource DangerAction}" Click="OnEndStream" IsEnabled="False" VerticalAlignment="Center" Padding="14,7" Visibility="Collapsed"
+                                                        ToolTip="Disconnect the phone (controller: hold View + Menu + LB + RB)" AutomationProperties.Name="End stream">
+                                                    <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE71A;" FontFamily="{StaticResource Icons}" FontSize="10" Margin="0,1,7,0" /><TextBlock Text="End stream" /></StackPanel>
+                                                </Button>
+                                                <TextBlock x:Name="LiveHeadline" Text="No phone connected" Foreground="{StaticResource Text}" FontSize="26" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                            </DockPanel>
+                                            <TextBlock x:Name="StreamSummary" Style="{StaticResource Hint}" FontSize="14" Margin="0,10,0,16" Text="Your stream appears here when your phone connects." TextWrapping="Wrap" />
+                                            <ui:AdaptiveTilePanel x:Name="MetricsGrid" MinItemWidth="150" Spacing="12" MaxColumns="4" EvenRows="True" />
+                                            <TextBlock x:Name="AutomationText" Style="{StaticResource Hint}" Margin="0,12,0,0" Visibility="Collapsed" />
+                                        </StackPanel>
+                                    </Border>
+
+                                    <UniformGrid x:Name="DetailCards" Columns="2" Margin="0,22,0,0">
+                                        <Border x:Name="HostCard" Style="{StaticResource CardBorder}" Padding="22,22,22,20" Margin="0,0,11,0">
+                                            <StackPanel>
+                                                <TextBlock Text="Host &amp; encoder" Foreground="{StaticResource Text}" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,10" />
+                                                <StackPanel x:Name="HostRows" />
+                                                <Button x:Name="ServerButton" Style="{StaticResource DangerAction}" Click="OnServerToggle" MinHeight="38" Margin="0,14,0,0" HorizontalAlignment="Left" Padding="16,7">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <TextBlock x:Name="ServerButtonGlyph" Text="&#xE71A;" FontFamily="{StaticResource Icons}" FontSize="12" Margin="0,1,8,0" />
+                                                        <TextBlock x:Name="ServerButtonText" Text="Stop server" />
+                                                    </StackPanel>
+                                                </Button>
+                                            </StackPanel>
+                                        </Border>
+                                        <Border x:Name="PhoneCard" Style="{StaticResource CardBorder}" Padding="22,22,22,20" Margin="11,0,0,0">
+                                            <StackPanel>
+                                                <TextBlock Text="Phone controls" Foreground="{StaticResource Text}" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,10" />
+                                                <Border BorderBrush="{StaticResource Rim}" BorderThickness="0,0,0,1" Padding="0,6,0,6">
+                                                    <DockPanel>
+                                                    <CheckBox DockPanel.Dock="Right" x:Name="RemoteInputBox" Click="OnRemoteInputToggle" VerticalAlignment="Center"
+                                                              AutomationProperties.Name="Allow mouse and keyboard from phone" />
+                                                    <TextBlock x:Name="RemoteInputState" DockPanel.Dock="Right" Foreground="{StaticResource Text}" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,12,0" />
+                                                    <TextBlock Text="Mouse &amp; keyboard" Foreground="{StaticResource Muted}" FontSize="14" VerticalAlignment="Center" />
+                                                </DockPanel>
+                                                    </Border>
+                                                <StackPanel x:Name="PhoneRows" />
+                                                <TextBlock Style="{StaticResource Hint}" FontSize="13" Margin="0,10,0,0" LineHeight="18" TextWrapping="Wrap"
+                                                           Text="Use an on-screen or Bluetooth Xbox controller on your phone. Mouse and keyboard let the phone control this PC: turn on to log in, then off." />
+                                            </StackPanel>
+                                        </Border>
+                                    </UniformGrid>
+                                </StackPanel>
+
+                                <StackPanel Grid.Row="2" Grid.ColumnSpan="3">
+                                <!-- Recently played: one click to launch again -->
+                                <Border x:Name="RecentCard" Style="{StaticResource CardBorder}" Padding="22,16,22,18" Margin="0,22,0,0" Visibility="Collapsed">
+                                    <StackPanel>
+                                        <DockPanel Margin="0,0,0,10">
+                                            <Button DockPanel.Dock="Right" Style="{StaticResource Ghost}" Click="OnOpenLibrary" FontSize="12" Foreground="{StaticResource AccentText}" Padding="8,3" Margin="0,-3,-8,-3"
+                                                    AutomationProperties.Name="Open library">
+                                                <StackPanel Orientation="Horizontal"><TextBlock Text="Library" /><TextBlock Text="&#xE76C;" FontFamily="{StaticResource Icons}" FontSize="9" Margin="6,2,0,0" /></StackPanel>
+                                            </Button>
+                                            <TextBlock Text="JUMP BACK IN" Style="{StaticResource Caption}" VerticalAlignment="Center" />
+                                        </DockPanel>
+                                        <ui:AdaptiveTilePanel x:Name="RecentPanel" MinItemWidth="190" Spacing="8" MaxColumns="3" />
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- Logs: level filters, search, and tools in one compact header -->
+                                <Border x:Name="LogsCard" Style="{StaticResource CardBorder}" Padding="22,16,22,18" Margin="0,22,0,0" Height="360">
+                                    <DockPanel>
+                                        <!-- One header row: title and level filters on the left; search and tools on the right -->
+                                        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,12">
+                                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                                <Grid Width="220" Margin="0,0,10,0" VerticalAlignment="Center">
+                                                    <TextBox x:Name="LogSearch" MinHeight="30" Padding="28,0,26,0" FontSize="12" TextChanged="OnLogSearchChanged" AutomationProperties.Name="Search logs" />
+                                                    <TextBlock Text="&#xE721;" FontFamily="{StaticResource Icons}" FontSize="11" Foreground="{StaticResource Dim}" Margin="10,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False" />
+                                                    <TextBlock x:Name="LogSearchHint" Text="Search" Foreground="{StaticResource Dim}" FontSize="12" Margin="29,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False" />
+                                                    <Button x:Name="LogSearchClear" Style="{StaticResource IconButton}" Content="&#xE711;" FontSize="9" Width="24" Height="24" HorizontalAlignment="Right" Margin="0,0,3,0"
+                                                    Visibility="Collapsed" Click="OnClearLogSearch" ToolTip="Clear search" AutomationProperties.Name="Clear search" />
+                                                </Grid>
+                                                <Button x:Name="FollowButton" Style="{StaticResource IconButton}" Content="&#xE74B;" Click="OnToggleFollow" ToolTip="Auto-scroll: on" AutomationProperties.Name="Auto-scroll" />
+                                                <Button Style="{StaticResource IconButton}" Content="&#xE8C8;" Click="OnCopyLogs" ToolTip="Copy the lines shown" AutomationProperties.Name="Copy logs" />
+                                                <Button Style="{StaticResource IconButton}" Content="&#xE838;" Click="OnOpenLogs" ToolTip="Open log folder" AutomationProperties.Name="Open log folder" />
+                                                <Button Style="{StaticResource IconButton}" Content="&#xEDE1;" Click="OnExportDiagnostics" ToolTip="Export diagnostics (logs, settings, system info)" AutomationProperties.Name="Export diagnostics" />
+                                                <Button Style="{StaticResource IconButton}" Content="&#xE895;" Click="OnCheckForUpdates" ToolTip="Check for updates" AutomationProperties.Name="Check for updates" />
+                                            </StackPanel>
+                                            <TextBlock Text="Logs" Foreground="{StaticResource Text}" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,18,0" />
+                                            <WrapPanel VerticalAlignment="Center">
+                                                <RadioButton x:Name="LogAll" Style="{StaticResource LogFilter}" GroupName="LogLevel" IsChecked="True" Checked="OnLogFilterChanged" />
+                                                <RadioButton x:Name="LogWarnings" Style="{StaticResource LogFilter}" GroupName="LogLevel" Checked="OnLogFilterChanged" />
+                                                <RadioButton x:Name="LogErrors" Style="{StaticResource LogFilter}" GroupName="LogLevel" Checked="OnLogFilterChanged" />
+                                            </WrapPanel>
+                                        </DockPanel>
+                                        <Grid>
+                                            <Border Background="{StaticResource Terminal}" BorderBrush="{StaticResource Rim}" BorderThickness="1" CornerRadius="{StaticResource TileRadius}" Padding="14,10,4,10">
+                                                <ListBox x:Name="LogList" Background="Transparent" BorderThickness="0" Focusable="False" AutomationProperties.Name="Log" MinHeight="120"
+                                                         ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.ScrollChanged="OnLogScroll"
+                                                         VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.ScrollUnit="Pixel"
+                                                         FontFamily="{StaticResource Mono}" FontSize="12">
+                                                    <ListBox.ItemContainerStyle>
+                                                        <Style TargetType="ListBoxItem">
+                                                            <Setter Property="Focusable" Value="False" />
+                                                            <Setter Property="Template">
+                                                                <Setter.Value>
+                                                                    <ControlTemplate TargetType="ListBoxItem">
+                                                                        <ContentPresenter Margin="0,2" />
+                                                                    </ControlTemplate>
+                                                                </Setter.Value>
+                                                            </Setter>
+                                                        </Style>
+                                                    </ListBox.ItemContainerStyle>
+                                                    <ListBox.ItemTemplate>
+                                                        <DataTemplate>
+                                                            <Grid>
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="72" />
+                                                                    <ColumnDefinition Width="*" />
+                                                                </Grid.ColumnDefinitions>
+                                                                <TextBlock Text="{Binding Time}" Foreground="{StaticResource Dim}" />
+                                                                <TextBlock Grid.Column="1" TextWrapping="Wrap" ui:LogFormatter.Level="{Binding Level}" ui:LogFormatter.Message="{Binding Message}" />
+                                                            </Grid>
+                                                        </DataTemplate>
+                                                    </ListBox.ItemTemplate>
+                                                </ListBox>
+                                            </Border>
+                                            <TextBlock x:Name="LogEmpty" Style="{StaticResource Hint}" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed" IsHitTestVisible="False" />
+                                            <Button x:Name="JumpToLatestButton" Style="{StaticResource Pill}" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,16,12"
+                                                    Visibility="Collapsed" Click="OnJumpToLatest" ToolTip="Auto-scroll is paused while you read. Jump back to the newest line." AutomationProperties.Name="Jump to latest log line">
+                                                <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE74B;" FontFamily="{StaticResource Icons}" FontSize="10" Margin="0,1,6,0" /><TextBlock Text="Latest" /></StackPanel>
+                                            </Button>
+                                        </Grid>
+                                    </DockPanel>
+                                </Border>
+                                </StackPanel>
+                            </Grid>
+                        </StackPanel>
+                    </ScrollViewer>
+
+                    <ContentControl x:Name="HomeHost" Visibility="Collapsed" Focusable="False" />
+                    <ContentControl x:Name="LibraryHost" Visibility="Collapsed" Focusable="False" />
+                    <ContentControl x:Name="StatsHost" Visibility="Collapsed" Focusable="False" />
+                    <ContentControl x:Name="PerformanceHost" Visibility="Collapsed" Focusable="False" />
+                    <ContentControl x:Name="SettingsHost" Visibility="Collapsed" Focusable="False" />
+                </Grid>
+
+                <!-- Button prompts for what has focus (keyboard hints without a controller), always on show like a console's -->
+                <Border x:Name="ShortcutBar" Grid.Row="1" BorderBrush="{StaticResource Rim}" BorderThickness="0,1,0,0" Height="56" ClipToBounds="True">
+                    <DockPanel Margin="28,0,28,0">
+                        <!-- Which input the prompts are for: Xbox controller or keyboard & mouse (switches by itself). -->
+                        <StackPanel x:Name="ShortcutCaption" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock x:Name="InputTitle" Text="Keyboard &amp; mouse" Foreground="{StaticResource Text}" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Right" />
+                                <TextBlock x:Name="InputHint" Text="Press a controller button to switch" Foreground="{StaticResource Muted}" FontSize="12" HorizontalAlignment="Right" Margin="0,1,0,0" />
+                            </StackPanel>
+                            <Border Width="34" Height="34" CornerRadius="10" Background="{StaticResource AccentContainer}" Margin="12,0,0,0" VerticalAlignment="Center">
+                                <TextBlock x:Name="InputGlyph" Text="&#xE765;" FontFamily="{StaticResource Icons}" FontSize="16" Foreground="{StaticResource AccentText}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                        </StackPanel>
+                        <StackPanel x:Name="ShortcutPanel" Orientation="Horizontal" VerticalAlignment="Center" />
                     </DockPanel>
                 </Border>
 
-                <Grid Grid.Column="2">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="16" />
-                        <RowDefinition Height="*" />
-                    </Grid.RowDefinitions>
+                <!-- Toast -->
+                <Border x:Name="ToastBox" Grid.RowSpan="2" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,72"
+                        Background="{StaticResource CardRaised}" BorderBrush="{StaticResource RimStrong}" BorderThickness="1" CornerRadius="10" Padding="14,9"
+                        IsHitTestVisible="False" Opacity="0" Visibility="Collapsed" Panel.ZIndex="20">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="&#xE73E;" FontFamily="{StaticResource Icons}" Foreground="{StaticResource Success}" FontSize="13" Margin="0,1,10,0" VerticalAlignment="Center" />
+                        <TextBlock x:Name="ToastText" Foreground="{StaticResource Text}" FontSize="13" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Border>
+            </Grid>
 
-                    <!-- Live stream -->
-                    <Border Style="{StaticResource CardBorder}">
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="16" />
-                                <RowDefinition Height="Auto" />
-                            </Grid.RowDefinitions>
+            <!-- Quick menu: slides over from the right on top of any page -->
+            <Grid x:Name="QuickLayer" Grid.RowSpan="2" Visibility="Collapsed" Panel.ZIndex="40">
+                <Border x:Name="QuickScrim" Background="{StaticResource Scrim}" MouseLeftButtonDown="OnQuickScrimClick" />
+                <ContentControl x:Name="QuickHost" Focusable="False" HorizontalAlignment="Right" />
+            </Grid>
 
-                            <StackPanel>
-                                <TextBlock Text="RESOLUTION" Style="{StaticResource Caption}" />
-                                <TextBlock x:Name="ResolutionText" Text="&#x2014;" Style="{StaticResource Value}" Margin="0,4,0,0" />
-                            </StackPanel>
-                            <StackPanel Grid.Column="1">
-                                <TextBlock Text="FRAME RATE" Style="{StaticResource Caption}" />
-                                <TextBlock x:Name="FpsText" Text="&#x2014;" Style="{StaticResource Value}" Margin="0,4,0,0" />
-                            </StackPanel>
-                            <StackPanel Grid.Column="2">
-                                <TextBlock Text="BITRATE" Style="{StaticResource Caption}" />
-                                <TextBlock x:Name="BitrateText" Text="&#x2014;" Style="{StaticResource Value}" Margin="0,4,0,0" />
-                            </StackPanel>
-                            <StackPanel Grid.Column="3">
-                                <TextBlock Text="CODEC" Style="{StaticResource Caption}" />
-                                <TextBlock x:Name="CodecText" Text="&#x2014;" Style="{StaticResource Value}" Margin="0,4,0,0" />
-                            </StackPanel>
-
-                            <StackPanel Grid.Row="2">
-                                <TextBlock Text="PHONE" Style="{StaticResource Caption}" />
-                                <TextBlock x:Name="PhoneText" Text="Not connected" Foreground="{StaticResource Text}" FontSize="14" Margin="0,4,0,0" />
-                            </StackPanel>
-                            <StackPanel Grid.Row="2" Grid.Column="1">
-                                <TextBlock Text="CONTROLLER" Style="{StaticResource Caption}" />
-                                <TextBlock x:Name="ControllerText" Text="Off" Foreground="{StaticResource Text}" FontSize="14" Margin="0,4,0,0" />
-                            </StackPanel>
-                            <StackPanel Grid.Row="2" Grid.Column="2">
-                                <TextBlock Text="ENCODER" Style="{StaticResource Caption}" />
-                                <TextBlock x:Name="EncoderText" Text="&#x2014;" Foreground="{StaticResource Text}" FontSize="14" Margin="0,4,0,0" />
-                            </StackPanel>
-                            <StackPanel Grid.Row="2" Grid.Column="3">
-                                <TextBlock Text="CONNECTED FOR" Style="{StaticResource Caption}" />
-                                <TextBlock x:Name="UptimeText" Text="&#x2014;" Foreground="{StaticResource Text}" FontSize="14" Margin="0,4,0,0" />
-                            </StackPanel>
-                        </Grid>
-                    </Border>
-
-                    <!-- Logs -->
-                    <Border Grid.Row="2" Style="{StaticResource CardBorder}">
-                        <DockPanel>
-                            <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
-                                <TextBlock Text="Logs" Foreground="{StaticResource Text}" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" />
-                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                                    <Button Style="{StaticResource Action}" Content="Check for updates" Click="OnCheckForUpdates" Padding="12,5" Margin="0,0,8,0" />
-                                    <Button Style="{StaticResource Action}" Content="Copy" Click="OnCopyLogs" Padding="12,5" />
-                                    <Button Style="{StaticResource Action}" Content="Open log folder" Click="OnOpenLogs" Padding="12,5" Margin="8,0,0,0" />
-                                </StackPanel>
-                            </DockPanel>
-                            <ListBox x:Name="LogList" Background="Transparent" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
-                                <ListBox.ItemContainerStyle>
-                                    <Style TargetType="ListBoxItem">
-                                        <Setter Property="Template">
-                                            <Setter.Value>
-                                                <ControlTemplate TargetType="ListBoxItem">
-                                                    <ContentPresenter Margin="0,2" />
-                                                </ControlTemplate>
-                                            </Setter.Value>
-                                        </Setter>
-                                    </Style>
-                                </ListBox.ItemContainerStyle>
-                                <ListBox.ItemTemplate>
-                                    <DataTemplate>
-                                        <Grid>
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="66" />
-                                                <ColumnDefinition Width="*" />
-                                            </Grid.ColumnDefinitions>
-                                            <TextBlock Text="{Binding Time}" Foreground="{StaticResource Muted}" FontFamily="Consolas" FontSize="12" />
-                                            <TextBlock Grid.Column="1" Text="{Binding Message}" Foreground="{Binding Color}" FontFamily="Consolas" FontSize="12" TextWrapping="Wrap" />
-                                        </Grid>
-                                    </DataTemplate>
-                                </ListBox.ItemTemplate>
-                            </ListBox>
-                        </DockPanel>
-                    </Border>
-                </Grid>
+            <!-- Modal layer for the confirm sheet and on-screen keyboard: traps focus until closed -->
+            <Grid x:Name="OverlayLayer" Grid.RowSpan="2" Visibility="Collapsed" Panel.ZIndex="50">
+                <Border Background="{StaticResource Scrim}" MouseLeftButtonDown="OnOverlayScrimClick" />
+                <ContentControl x:Name="OverlayHost" Focusable="False" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="24" />
             </Grid>
         </Grid>
     </Border>

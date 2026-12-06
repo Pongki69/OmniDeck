@@ -80,6 +80,20 @@ class AppSettings(context: Context) {
         get() = prefs.getBoolean("touchDragCamera", true)
         set(v) = prefs.edit().putBoolean("touchDragCamera", v).apply()
 
+    /** The PC key toolbar stays on screen while the phone keyboard is closed. */
+    var keyBarPinned: Boolean
+        get() = prefs.getBoolean("keyBarPinned", false)
+        set(v) = prefs.edit().putBoolean("keyBarPinned", v).apply()
+
+    /** True: Ctrl, Alt, Shift and Win let go after the next key. False: they stay on until tapped again. */
+    var releaseModifiersAfterKey: Boolean
+        get() = prefs.getBoolean("releaseModifiersAfterKey", true)
+        set(v) = prefs.edit().putBoolean("releaseModifiersAfterKey", v).apply()
+
+    var keyBarHaptics: Boolean
+        get() = prefs.getBoolean("keyBarHaptics", true)
+        set(v) = prefs.edit().putBoolean("keyBarHaptics", v).apply()
+
     var cameraSensitivityPercent: Int
         get() = prefs.getInt("cameraSensitivity", 100)
         set(v) = prefs.edit().putInt("cameraSensitivity", v).apply()

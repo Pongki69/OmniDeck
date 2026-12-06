@@ -71,6 +71,14 @@ jobs:
           $actualHash = (Get-FileHash $driverPath -Algorithm SHA256).Hash
           if ($actualHash -ne '89220A7865076B342892F98865F3499FB7C4CFD673159E89D352C360FD014C6A') { throw "ViGEmBus installer checksum mismatch" }
 
+      - name: Download Microsoft Edge WebView2 bootstrapper
+        run: |
+          # Evergreen bootstrapper (changes with each release, so it's checked by Microsoft's signature, not a hash).
+          $path = Join-Path $PWD '.tools/installers/MicrosoftEdgeWebview2Setup.exe'
+          Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $path
+          $sig = Get-AuthenticodeSignature $path
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notlike 'CN=Microsoft Corporation,*') { throw "WebView2 bootstrapper signature check failed" }
+
       - name: Build Windows installer
         run: |
           choco install innosetup --yes --no-progress

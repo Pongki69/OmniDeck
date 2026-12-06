@@ -10,32 +10,32 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
-// The PC app's cyan-blue accent (HostServer/App.xaml) on a darker navy, with clearly separated
-// levels (page < card < raised) and near-white text, so screens read with strong contrast.
+// The PC app's palette (HostServer/App.xaml): mint accent #78F0C8 with near-black green text on it,
+// deep navy-charcoal surfaces in clear steps (page < card < raised), and the PC's text greys.
 private val OmniDeckColors = darkColorScheme(
-    primary = Color(0xFF27D3F5),
-    onPrimary = Color(0xFF00131C),
-    primaryContainer = Color(0xFF12456E),
-    onPrimaryContainer = Color(0xFFD6F6FF),
-    secondary = Color(0xFFA9BEDB),
-    // Selected segments, chips and switches use these: keep them in the blue family, not the purple default.
-    secondaryContainer = Color(0xFF12456E),
-    onSecondaryContainer = Color(0xFFD6F6FF),
-    tertiary = Color(0xFF27D3F5),
-    tertiaryContainer = Color(0xFF12456E),
-    onTertiaryContainer = Color(0xFFD6F6FF),
-    surfaceContainer = Color(0xFF0E1A33),
-    surfaceContainerHigh = Color(0xFF16264A),
-    surfaceContainerHighest = Color(0xFF1C2E57),
-    background = Color(0xFF050B1A),
-    onBackground = Color(0xFFF5F9FF),
-    surface = Color(0xFF0E1A33),
-    onSurface = Color(0xFFF5F9FF),
-    surfaceVariant = Color(0xFF16264A),
-    onSurfaceVariant = Color(0xFFA9BEDB),
-    outline = Color(0xFF2A3F66),
-    outlineVariant = Color(0xFF22365A),
-    scrim = Color(0xFF020817),
+    primary = Color(0xFF78F0C8),
+    onPrimary = Color(0xFF062319),
+    primaryContainer = Color(0xFF173236),
+    onPrimaryContainer = Color(0xFFD7FBEF),
+    secondary = Color(0xFFAAB5C3),
+    // Selected segments, chips and switches use these: keep them in the mint/teal family, not the purple default.
+    secondaryContainer = Color(0xFF173236),
+    onSecondaryContainer = Color(0xFFD7FBEF),
+    tertiary = Color(0xFF78F0C8),
+    tertiaryContainer = Color(0xFF173236),
+    onTertiaryContainer = Color(0xFFD7FBEF),
+    surfaceContainer = Color(0xFF141E29),
+    surfaceContainerHigh = Color(0xFF1F2B38),
+    surfaceContainerHighest = Color(0xFF263546),
+    background = Color(0xFF080C12),
+    onBackground = Color(0xFFF3F6F9),
+    surface = Color(0xFF141E29),
+    onSurface = Color(0xFFF3F6F9),
+    surfaceVariant = Color(0xFF1F2B38),
+    onSurfaceVariant = Color(0xFFAAB5C3),
+    outline = Color(0xFF36485C),
+    outlineVariant = Color(0xFF253445),
+    scrim = Color(0xFF030506),
     error = Color(0xFFFF8FA6),
 )
 

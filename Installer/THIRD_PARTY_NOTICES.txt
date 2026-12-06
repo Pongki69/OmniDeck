@@ -15,3 +15,11 @@ Solutions e.U. The driver is licensed under BSD-3-Clause. The project is retired
 and no longer receives updates. Upstream project and license:
 https://github.com/nefarius/ViGEmBus
 https://github.com/nefarius/ViGEmBus/blob/master/LICENSE
+
+Microsoft Edge WebView2
+-----------------------
+Game trailers play through the Microsoft Edge WebView2 SDK (Microsoft.Web.WebView2,
+BSD-3-Clause) and the WebView2 Runtime, which ships with Windows 11. Where the runtime
+is missing, setup runs Microsoft's signed Evergreen bootstrapper. License and terms:
+https://www.nuget.org/packages/Microsoft.Web.WebView2/
+https://developer.microsoft.com/microsoft-edge/webview2/

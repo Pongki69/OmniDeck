@@ -170,7 +170,7 @@ public sealed class SessionManager
             if (id > _lastKeyboardId)
             {
                 _lastKeyboardId = id;
-                _lastKeyboardAccepted = _pad.TypeText(Protocol.ReadKeyboardText(d), Protocol.ReadKeyboardKey(d));
+                _lastKeyboardAccepted = _pad.TypeText(Protocol.ReadKeyboardText(d), Protocol.ReadKeyboardKey(d), Protocol.ReadKeyboardModifiers(d));
             }
             return Protocol.BuildKeyboardAck(id, _lastKeyboardAccepted);
         }
@@ -189,6 +189,27 @@ public sealed class SessionManager
             }
         }
         if (ended != null) SessionEnded?.Invoke(ended);
+    }
+
+    /// <summary>Ends the current stream from the PC side. The phone notices the video stop and disconnects.</summary>
+    public bool EndCurrent()
+    {
+        SessionInfo? ended;
+        lock (_lock)
+        {
+            ended = _session;
+            if (ended == null) return false;
+            _session = null;
+            ReleaseInputs();
+        }
+        SessionEnded?.Invoke(ended);
+        return true;
+    }
+
+    /// <summary>Milliseconds since the phone was last heard from, or null with no phone connected.</summary>
+    public long? SilenceMs(long nowMs)
+    {
+        lock (_lock) return _session == null ? null : nowMs - _lastPacketMs;
     }
 
     /// <summary>Call regularly (about every 50 ms).</summary>

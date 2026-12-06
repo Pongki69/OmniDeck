@@ -9,13 +9,13 @@ public sealed class HostOptions
 {
     public const string Usage =
         "--encoder auto|nvenc|amf  --codec h264|hevc|av1  --bitrate <Mbps>  --fps <n>  --max-height <px>\n" +
-        "--output <monitor index>  --port <udp>  --pin <digits>  --ffmpeg <path>  --no-pad  --no-audio  --mouse";
+        "--output <monitor index>  --port <udp>  --pin <digits>  --ffmpeg <path>  --no-pad  --no-audio  --mouse  --tray";
 
     public int Port = 9050, Fps = 60, Bitrate = 30, MaxHeight = 1080, Output;
     public uint? Pin;
     public VideoCodec Codec = VideoCodec.H264;
     public GpuEncoder[] Candidates = { GpuEncoder.Nvenc, GpuEncoder.Amf };
-    public bool NoPad, NoAudio, Mouse;
+    public bool NoPad, NoAudio, Mouse, Tray;
     public string? FfmpegPath;
 
     public static HostOptions? Parse(string[] a)
@@ -37,6 +37,7 @@ public sealed class HostOptions
                     case "--no-pad": o.NoPad = true; break;
                     case "--no-audio": o.NoAudio = true; break;
                     case "--mouse": o.Mouse = true; break;
+                    case "--tray": o.Tray = true; break;
                     case "--codec":
                         o.Codec = a[++i].ToLowerInvariant() switch
                         {

@@ -52,13 +52,13 @@ class ProtocolTest {
     @Test
     fun helloMatchesHostLayout() {
         val request = Protocol.StreamRequest(maxHeight = 1080, fps = 60, bitrateMbps = 30, codec = Protocol.VIDEO_HEVC, sound = true)
-        assertEquals("4F44010140E2010028A029A038043C1E02000000", Protocol.buildHello(123456, 41000, 41001, request).toHex())
+        assertEquals("4F44010140E2010028A029A038043C1E02000003", Protocol.buildHello(123456, 41000, 41001, request).toHex())
     }
 
     @Test
     fun bitrateAbove255MatchesHostLayout() {
         val request = Protocol.StreamRequest(1080, 60, 300, Protocol.VIDEO_HEVC, true)
-        assertEquals("4F44010140E2010028A029A038043C2C02000100", Protocol.buildHello(123456, 41000, 41001, request).toHex())
+        assertEquals("4F44010140E2010028A029A038043C2C02000103", Protocol.buildHello(123456, 41000, 41001, request).toHex())
     }
 
     @Test
@@ -524,5 +524,43 @@ class InputNormalizerTest {
         InputNormalizer.stick(500f, 0f, 100f, out)
         assertEquals(32767.toShort(), out[0])
         assertFalse(out[1] != 0.toShort())
+    }
+}
+
+class PlaybackHintTest {
+    private fun hex(s: String) = ByteArray(s.length / 2) { s.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+
+    @Test
+    fun welcomeFlagsCarryMouseAndPlaybackHint() {
+        // Flags 0x05: mouse on (bit 0), playback hint 2 = lowest latency (bits 1-2). Same bytes as the PC test.
+        val w = Protocol.parseWelcome(hex("4F440201" + "00003C05" + "78563412" + "8007" + "3804" + "80BB0000"), 20)!!
+        assertTrue(w.mouseEnabled)
+        assertEquals(Protocol.PLAYBACK_HINT_LOWEST_LATENCY, w.playbackHint)
+    }
+
+    @Test
+    fun extendedKeysAreAnnouncedInBitThree() {
+        // Flags 0x09: mouse on and extended keys. Same bytes as the PC test.
+        val w = Protocol.parseWelcome(hex("4F440201" + "00003C09" + "78563412" + "8007" + "3804" + "80BB0000"), 20)!!
+        assertTrue(w.mouseEnabled)
+        assertTrue(w.extendedKeys)
+        assertEquals(Protocol.PLAYBACK_HINT_NONE, w.playbackHint)
+        assertEquals(false, Protocol.parseWelcome(hex("4F440201" + "00003C05" + "78563412" + "8007" + "3804" + "80BB0000"), 20)!!.extendedKeys)
+    }
+
+    @Test
+    fun keyboardCarriesModifiersInByteThirteen() {
+        assertEquals(
+            "4F44050178563412070000000805",
+            Protocol.buildKeyboard(0x12345678, 7, "", Protocol.KEY_DELETE, Protocol.MOD_CTRL or Protocol.MOD_SHIFT).toHex(),
+        )
+        // Unknown modifier bits never leave the phone.
+        assertEquals(Protocol.MOD_ALL.toByte(), Protocol.buildKeyboard(1, 1, "", Protocol.KEY_NONE, 0xFF)[13])
+    }
+
+    @Test
+    fun oldPcsSendNoHint() {
+        val w = Protocol.parseWelcome(hex("4F440201" + "00003C01" + "78563412" + "8007" + "3804" + "80BB0000"), 20)!!
+        assertEquals(Protocol.PLAYBACK_HINT_NONE, w.playbackHint)
     }
 }

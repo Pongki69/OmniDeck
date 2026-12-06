@@ -1,5 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Threading.Channels;
+using RemoteGameStreamer.Host.Input;
+using RemoteGameStreamer.Host.SecureDesktop;
 using Nefarius.ViGEm.Client;
 using Nefarius.ViGEm.Client.Targets;
 using Nefarius.ViGEm.Client.Targets.Xbox360;
@@ -15,7 +17,7 @@ public interface IPadSink
     void Neutralize();
 
     /// <summary>Queues text, then an optional special key, for the focused window. False if keyboard input is off.</summary>
-    bool TypeText(string text, byte key);
+    bool TypeText(string text, byte key, byte modifiers = 0);
 }
 
 /// <summary>Works out which mouse buttons changed, so a held button is one press rather than 200/s.</summary>
@@ -35,14 +37,10 @@ public static class MouseEdges
 /// <summary>Virtual Xbox 360 pad through ViGEmBus, plus SendInput for touchpad mode and typed text.</summary>
 public sealed class VirtualPadManager : IPadSink, IDisposable
 {
-    private const uint InputMouse = 0;
-    private const uint InputKeyboard = 1;
     private const uint MouseMove = 0x0001;
-    private const uint KeyUp = 0x0002;
-    private const uint KeyUnicode = 0x0004;
     private const int KeyIntervalMs = 20; // 50 keys/s at most, well inside a normal keyboard's report rate
 
-    private readonly record struct TypingJob(string Text, byte Key, int Generation);
+    private readonly record struct TypingJob(string Text, byte Key, byte Modifiers, int Generation);
 
     private ViGEmClient? _client;
     private IXbox360Controller? _controller;
@@ -75,12 +73,12 @@ public sealed class VirtualPadManager : IPadSink, IDisposable
         }
     }
 
-    public bool TypeText(string text, byte key)
+    public bool TypeText(string text, byte key, byte modifiers = 0)
     {
         lock (_sync)
         {
             if (!_mouseEnabled) return false;
-            _typing.Writer.TryWrite(new TypingJob(text, key, _typingGeneration));
+            _typing.Writer.TryWrite(new TypingJob(text, key, modifiers, _typingGeneration));
             return true;
         }
     }
@@ -91,40 +89,49 @@ public sealed class VirtualPadManager : IPadSink, IDisposable
     {
         await foreach (var job in _typing.Reader.ReadAllAsync())
         {
+            bool Current() => Volatile.Read(ref _typingGeneration) == job.Generation;
+
+            // Ctrl+C and friends: one character with modifiers is a shortcut, not text.
+            if (job.Modifiers != 0 && job.Key == Protocol.KeyNone && job.Text.Length <= 1)
+            {
+                if (!Current()) continue;
+                ushort vk = job.Text.Length == 1 ? CharToVk(job.Text[0]) : (ushort)0;
+                if (job.Text.Length == 1 && vk == 0) continue; // no key for that character on this layout
+                Deliver(KeyMap.Combo(job.Modifiers, vk, extended: false, ScanOf));
+                await Task.Delay(KeyIntervalMs);
+                continue;
+            }
+
             foreach (char c in job.Text)
             {
-                if (Volatile.Read(ref _typingGeneration) != job.Generation) break;
+                if (!Current()) break;
                 if (char.IsControl(c)) continue;
-                SendKey(0, c, KeyUnicode);
+                Deliver(KeyMap.Text(c.ToString()));
                 await Task.Delay(KeyIntervalMs);
             }
 
-            if (job.Key != Protocol.KeyNone && Volatile.Read(ref _typingGeneration) == job.Generation)
+            if (job.Key != Protocol.KeyNone && Current() && KeyMap.ForKey(job.Key) is { } key)
             {
-                var (vk, scan) = job.Key switch
-                {
-                    Protocol.KeyBackspace => ((ushort)0x08, (ushort)0x0E),
-                    Protocol.KeyTab => ((ushort)0x09, (ushort)0x0F),
-                    Protocol.KeyEnter => ((ushort)0x0D, (ushort)0x1C),
-                    _ => ((ushort)0, (ushort)0),
-                };
-                if (vk != 0)
-                {
-                    SendKey(vk, scan, 0);
-                    await Task.Delay(KeyIntervalMs);
-                }
+                Deliver(KeyMap.Combo(job.Modifiers, key.Vk, key.Extended, ScanOf));
+                await Task.Delay(KeyIntervalMs);
             }
         }
     }
 
-    private static void SendKey(ushort vk, ushort scan, uint flags)
+    /// <summary>To the secure desktop helper while a UAC prompt or the lock screen is up, otherwise to this desktop.</summary>
+    private static void Deliver(IReadOnlyList<InjectedInput> events)
     {
-        var inputs = new[]
-        {
-            new INPUT { type = InputKeyboard, u = new InputUnion { ki = new KEYBDINPUT { wVk = vk, wScan = scan, dwFlags = flags } } },
-            new INPUT { type = InputKeyboard, u = new InputUnion { ki = new KEYBDINPUT { wVk = vk, wScan = scan, dwFlags = flags | KeyUp } } },
-        };
-        SendInput(2, inputs, Marshal.SizeOf<INPUT>());
+        if (SecureDesktopClient.Current?.TryInject(events) == true) return;
+        InputInjector.Send(events);
+    }
+
+    private static ushort ScanOf(ushort vk) => (ushort)MapVirtualKeyW(vk, 0 /* MAPVK_VK_TO_VSC */);
+
+    /// <summary>The key that types <paramref name="c"/> on the current layout, or 0. Letters map to A to Z.</summary>
+    private static ushort CharToVk(char c)
+    {
+        short result = VkKeyScanW(char.ToLowerInvariant(c));
+        return result == -1 ? (ushort)0 : (ushort)(result & 0xFF);
     }
 
     /// <summary>Opens the driver. The controller itself only exists during a session.</summary>
@@ -239,8 +246,7 @@ public sealed class VirtualPadManager : IPadSink, IDisposable
         if (dx != 0 || dy != 0) flags |= MouseMove;
         if (flags == 0) return;
 
-        var input = new INPUT { type = InputMouse, u = new InputUnion { mi = new MOUSEINPUT { dx = dx, dy = dy, dwFlags = flags } } };
-        SendInput(1, new[] { input }, Marshal.SizeOf<INPUT>());
+        Deliver(new[] { InjectedInput.Mouse(dx, dy, flags) });
     }
 
     public void Dispose()
@@ -254,38 +260,11 @@ public sealed class VirtualPadManager : IPadSink, IDisposable
         _client?.Dispose();
     }
 
-    [StructLayout(LayoutKind.Sequential)]
-    private struct MOUSEINPUT
-    {
-        public int dx, dy;
-        public uint mouseData, dwFlags, time;
-        public nint dwExtraInfo;
-    }
+    [DllImport("user32.dll")]
+    private static extern uint MapVirtualKeyW(uint code, uint mapType);
 
-    [StructLayout(LayoutKind.Sequential)]
-    private struct KEYBDINPUT
-    {
-        public ushort wVk, wScan;
-        public uint dwFlags, time;
-        public nint dwExtraInfo;
-    }
-
-    [StructLayout(LayoutKind.Explicit)]
-    private struct InputUnion
-    {
-        [FieldOffset(0)] public MOUSEINPUT mi;
-        [FieldOffset(0)] public KEYBDINPUT ki;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct INPUT
-    {
-        public uint type;
-        public InputUnion u;
-    }
-
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern uint SendInput(uint count, INPUT[] inputs, int size);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern short VkKeyScanW(char c);
 }
 
 /// <summary>Used with --no-pad to run the stream without the driver.</summary>
@@ -293,5 +272,5 @@ public sealed class NullPadSink : IPadSink
 {
     public void ProcessInputPacket(ControllerStatePacket packet) { }
     public void Neutralize() { }
-    public bool TypeText(string text, byte key) => false;
+    public bool TypeText(string text, byte key, byte modifiers = 0) => false;
 }

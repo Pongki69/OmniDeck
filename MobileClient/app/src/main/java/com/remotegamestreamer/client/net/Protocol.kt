@@ -26,6 +26,20 @@ object Protocol {
 
     const val HELLO_SIZE = 20
     const val WELCOME_SIZE = 20
+
+    /** Hello features byte: we understand the playback hint in the Welcome flags (OmniDeck 1.1). */
+    const val FEATURE_PLAYBACK_HINT: Byte = 0x01
+
+    /** Hello features byte: we may send the extended keys and modifiers below. */
+    const val FEATURE_EXTENDED_KEYS: Byte = 0x02
+
+    /** Welcome flags bit: the PC understands extended keys and modifiers. Older PCs leave it clear. */
+    const val WELCOME_EXTENDED_KEYS = 0x08
+
+    /** Welcome playback hint from a PC game profile: keep the phone setting, smooth, or lowest latency. */
+    const val PLAYBACK_HINT_NONE = 0
+    const val PLAYBACK_HINT_SMOOTH = 1
+    const val PLAYBACK_HINT_LOWEST_LATENCY = 2
     const val INPUT_SIZE = 12 + ControllerState.SIZE
     const val BYE_SIZE = 8
     const val KEYBOARD_HEADER_SIZE = 14
@@ -42,6 +56,33 @@ object Protocol {
     const val KEY_BACKSPACE = 1
     const val KEY_TAB = 2
     const val KEY_ENTER = 3
+
+    // Extended keys: only sent when the Welcome says the PC understands them. Same numbers as the PC.
+    const val KEY_ESCAPE = 4
+    const val KEY_HOME = 5
+    const val KEY_END = 6
+    const val KEY_INSERT = 7
+    const val KEY_DELETE = 8
+    const val KEY_PAGE_UP = 9
+    const val KEY_PAGE_DOWN = 10
+    const val KEY_PRINT_SCREEN = 11
+    const val KEY_SCROLL_LOCK = 12
+    const val KEY_PAUSE = 13
+    const val KEY_MENU = 14
+    const val KEY_LEFT = 15
+    const val KEY_UP = 16
+    const val KEY_RIGHT = 17
+    const val KEY_DOWN = 18
+    const val KEY_SPACE = 19
+    const val KEY_F1 = 20 // F1 to F12 are 20 to 31
+    const val KEY_F12 = 31
+
+    /** Keyboard message byte 13: modifiers the PC holds for this one key or character, then releases. */
+    const val MOD_CTRL = 0x01
+    const val MOD_ALT = 0x02
+    const val MOD_SHIFT = 0x04
+    const val MOD_WIN = 0x08
+    const val MOD_ALL = MOD_CTRL or MOD_ALT or MOD_SHIFT or MOD_WIN
 
     const val STATUS_OK = 0
     const val STATUS_BAD_PIN = 1
@@ -96,6 +137,7 @@ object Protocol {
             put(when (request.codec) { VIDEO_HEVC -> CODEC_HEVC; VIDEO_AV1 -> CODEC_AV1; else -> CODEC_H264 })
             put(request.profile.toByte())
             put((request.bitrateMbps shr 8).toByte()) // high byte: bitrates above 255 Mbps
+            put((FEATURE_PLAYBACK_HINT.toInt() or FEATURE_EXTENDED_KEYS.toInt()).toByte()) // features this app understands
         }.array()
 
     fun buildKeyRequest(): ByteArray = buffer(KEY_REQUEST_SIZE).apply { putHeader(TYPE_KEY_REQUEST) }.array()
@@ -121,15 +163,18 @@ object Protocol {
             putInt(token)
         }.array()
 
-    /** [text] is typed first, then [key] is pressed. */
-    fun buildKeyboard(token: Int, id: Int, text: String, key: Int): ByteArray {
+    /**
+     * [text] is typed first, then [key] is pressed. With [modifiers] (MOD_*), the PC holds them for
+     * [key], or for a single character of [text] (Ctrl+C), and releases them in the same moment.
+     */
+    fun buildKeyboard(token: Int, id: Int, text: String, key: Int, modifiers: Int = 0): ByteArray {
         require(text.length <= MAX_KEYBOARD_CHARS)
         return buffer(KEYBOARD_HEADER_SIZE + text.length * 2).apply {
             putHeader(TYPE_KEYBOARD)
             putInt(token)
             putInt(id)
             put(key.toByte())
-            put(0)
+            put((modifiers and MOD_ALL).toByte())
             for (c in text) putShort(c.code.toShort())
         }.array()
     }
@@ -182,6 +227,10 @@ object Protocol {
         val height: Int,
         val sampleRate: Int,
         val mouseEnabled: Boolean,
+        /** PLAYBACK_HINT_*: the PC's profile asks for smooth or lowest-latency playback. */
+        val playbackHint: Int = PLAYBACK_HINT_NONE,
+        /** The PC understands extended keys and modifiers (Esc, F1 to F12, Ctrl+C...). */
+        val extendedKeys: Boolean = false,
     )
 
     fun parseWelcome(d: ByteArray, length: Int): Welcome? {
@@ -195,7 +244,9 @@ object Protocol {
             width = b.getShort(12).toInt() and 0xFFFF,
             height = b.getShort(14).toInt() and 0xFFFF,
             sampleRate = b.getInt(16),
-            mouseEnabled = b.get(7).toInt() == 1,
+            mouseEnabled = (b.get(7).toInt() and 0x01) != 0,
+            playbackHint = (b.get(7).toInt() shr 1) and 0x03,
+            extendedKeys = (b.get(7).toInt() and WELCOME_EXTENDED_KEYS) != 0,
         )
     }
 }

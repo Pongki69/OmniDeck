@@ -2,8 +2,12 @@
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net8.0-windows</TargetFramework>
+    <!-- Windows 10 SDK target: the trailer player (WebView2 composition control) needs its WinRT projection. Still runs on Windows 10 1809+. -->
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
     <UseWPF>true</UseWPF>
+    <!-- Only for the notification-area icon. Its global usings are removed so WPF names stay unambiguous. -->
+    <UseWindowsForms>true</UseWindowsForms>
     <RootNamespace>RemoteGameStreamer.Host</RootNamespace>
     <AssemblyName>OmniDeck</AssemblyName>
     <ApplicationIcon>Assets\omnideck.ico</ApplicationIcon>
@@ -19,11 +23,21 @@
   <ItemGroup>
     <Resource Include="Assets\omnideck.png" />
     <Resource Include="Assets\omnideck.ico" />
+    <!-- The same controller pictures as the phone app's controller screen. -->
+    <Resource Include="Assets\controller-front.png" />
+    <Resource Include="Assets\controller-top.png" />
   </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Nefarius.ViGEm.Client" Version="1.21.256" />
     <PackageReference Include="NAudio.Wasapi" Version="2.2.1" />
+    <!-- Plays a game's trailer (YouTube) on its page. Uses the Edge WebView2 runtime that ships with Windows 11. -->
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3179.45" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
   </ItemGroup>
 
 </Project>

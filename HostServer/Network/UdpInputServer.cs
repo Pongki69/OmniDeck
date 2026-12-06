@@ -31,6 +31,9 @@ public sealed class UdpInputServer : IDisposable
 
     public int Port => ((IPEndPoint)_socket.LocalEndPoint!).Port;
 
+    /// <summary>Milliseconds since the phone's last packet, or null when no phone is connected.</summary>
+    public long? PhoneSilenceMs => _sessions.SilenceMs(_clock.ElapsedMilliseconds);
+
     public void StartListening()
     {
         _receiveThread = new Thread(ReceiveLoop) { IsBackground = true, Name = "UdpInput", Priority = ThreadPriority.AboveNormal };

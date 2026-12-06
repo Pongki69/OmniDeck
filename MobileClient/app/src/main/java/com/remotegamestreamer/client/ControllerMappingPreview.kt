@@ -68,7 +68,7 @@ class ControllerMappingPreview(
     private val focusRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 2.5f * density
-        color = Color.rgb(39, 211, 245)
+        color = Color.rgb(120, 240, 200)
     }
     private val card = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(184, 34, 43, 53) }
     private val selectedCard = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(204, 29, 91, 62) }
@@ -80,13 +80,13 @@ class ControllerMappingPreview(
     private val selectedOutline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = density
-        color = Color.argb(220, 39, 211, 245)
+        color = Color.argb(220, 120, 240, 200)
     }
     private val wheelBody = Paint(Paint.ANTI_ALIAS_FLAG)
     private val wheelEdge = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = density
-        color = Color.argb(142, 31, 74, 151)
+        color = Color.argb(142, 36, 92, 80)
     }
     private val wheelItem = Paint(Paint.ANTI_ALIAS_FLAG)
     private val wheelGlow = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -184,14 +184,14 @@ class ControllerMappingPreview(
         val lightY = imageBounds.top + imageBounds.height() * .38f
         val radius = imageBounds.width() * .78f
         lightPaint.shader = RadialGradient(cx, lightY, radius,
-            intArrayOf(Color.argb(96, 46, 92, 160), Color.argb(40, 31, 64, 122), Color.TRANSPARENT),
+            intArrayOf(Color.argb(96, 40, 96, 84), Color.argb(40, 28, 70, 62), Color.TRANSPARENT),
             floatArrayOf(0f, .55f, 1f), Shader.TileMode.CLAMP)
         canvas.drawCircle(cx, lightY, radius, lightPaint)
 
         // A thin rim of light along the top edge, as if from a light behind the controller.
         val rimY = imageBounds.top + imageBounds.height() * .16f
         lightPaint.shader = RadialGradient(cx, rimY, imageBounds.width() * .42f,
-            intArrayOf(Color.argb(56, 39, 211, 245), Color.TRANSPARENT), null, Shader.TileMode.CLAMP)
+            intArrayOf(Color.argb(56, 120, 240, 200), Color.TRANSPARENT), null, Shader.TileMode.CLAMP)
         canvas.save()
         canvas.scale(1f, .32f, cx, rimY)
         canvas.drawCircle(cx, rimY, imageBounds.width() * .42f, lightPaint)
@@ -216,10 +216,10 @@ class ControllerMappingPreview(
         wheelEdge.color = OUTLINE_COLOR
         canvas.drawRoundRect(panel, 24f * density, 24f * density, wheelEdge)
         wheelLabel.textSize = 11f * density
-        wheelLabel.color = Color.rgb(169, 190, 219)
+        wheelLabel.color = Color.rgb(170, 181, 195)
         canvas.drawText("XBOX INPUTS", panel.left + 12f * density, panel.top + 18f * density, wheelLabel)
         wheelLabel.textSize = 10f * density
-        wheelLabel.color = Color.rgb(169, 190, 219)
+        wheelLabel.color = Color.rgb(170, 181, 195)
         val hint = "DRAG TO ROTATE"
         canvas.drawText(hint, panel.left + 12f * density, panel.bottom - 9f * density, wheelLabel)
         val centerY = panel.centerY()
@@ -251,14 +251,14 @@ class ControllerMappingPreview(
             if (visibleRect.intersect(wheelContent)) rowRects[item.input] = visibleRect
             val alpha = (220 - depth * 38).toInt().coerceAtLeast(90)
             // Solid fill and a crisp outline for the centred item, no glow.
-            wheelItem.color = blend(Color.argb(alpha, 22, 38, 74), Color.argb(255, 18, 69, 110), focus)
+            wheelItem.color = blend(Color.argb(alpha, 31, 43, 56), Color.argb(255, 23, 50, 54), focus)
             canvas.drawRoundRect(rect, itemHeight * .5f, itemHeight * .5f, wheelItem)
-            wheelEdge.color = blend(Color.argb(alpha / 2, 31, 74, 151), Color.argb(245, 39, 211, 245), focus)
+            wheelEdge.color = blend(Color.argb(alpha / 2, 36, 92, 80), Color.argb(245, 120, 240, 200), focus)
             canvas.drawRoundRect(rect, itemHeight * .5f, itemHeight * .5f, wheelEdge)
             val iconX = rect.left + 16f * density * scale
-            iconBadge.color = blend(Color.argb(alpha / 4, 156, 183, 207), Color.argb(100, 39, 211, 245), focus)
+            iconBadge.color = blend(Color.argb(alpha / 4, 160, 190, 180), Color.argb(100, 120, 240, 200), focus)
             canvas.drawCircle(iconX, cy, 8f * density * scale, iconBadge)
-            drawInputIcon(canvas, item.input, iconX, cy, blend(Color.rgb(183, 210, 228), Color.rgb(214, 246, 255), focus))
+            drawInputIcon(canvas, item.input, iconX, cy, blend(Color.rgb(190, 220, 210), Color.rgb(215, 251, 239), focus))
             wheelLabel.color = blend(Color.argb(alpha, 225, 233, 240), Color.WHITE, focus)
             wheelLabel.textSize = (12f + focus) * density * scale
             val baseline = cy - (wheelLabel.ascent() + wheelLabel.descent()) / 2f
@@ -287,7 +287,7 @@ class ControllerMappingPreview(
             else -> scale * .038f
         }
         focusFill.shader = RadialGradient(cx, cy, radius * 1.9f,
-            intArrayOf(Color.argb(115, 39, 211, 245), Color.argb(50, 39, 211, 245), Color.TRANSPARENT),
+            intArrayOf(Color.argb(115, 120, 240, 200), Color.argb(50, 120, 240, 200), Color.TRANSPARENT),
             floatArrayOf(0f, .55f, 1f), Shader.TileMode.CLAMP)
         focusFill.alpha = (255 * opacity).toInt()
         canvas.drawCircle(cx, cy, radius * 1.9f, focusFill)
@@ -324,7 +324,7 @@ class ControllerMappingPreview(
             val ry = imageBounds.height() * if (isBumper) .058f else .092f
             focusFill.alpha = (255 * opacity).toInt()
             focusFill.shader = RadialGradient(cx, cy, rx * 1.6f,
-                intArrayOf(Color.argb(140, 39, 211, 245), Color.argb(45, 39, 211, 245), Color.TRANSPARENT),
+                intArrayOf(Color.argb(140, 120, 240, 200), Color.argb(45, 120, 240, 200), Color.TRANSPARENT),
                 floatArrayOf(0f, .55f, 1f), Shader.TileMode.CLAMP)
             canvas.drawCircle(cx, cy, rx * 1.6f, focusFill)
             focusFill.shader = null
@@ -669,9 +669,9 @@ class ControllerMappingPreview(
 
     private companion object {
         // Same levels as the app theme: page, card, outline.
-        val PAGE_COLOR = Color.rgb(5, 11, 26)
-        val CARD_COLOR = Color.rgb(14, 26, 51)
-        val OUTLINE_COLOR = Color.rgb(42, 63, 102)
+        val PAGE_COLOR = Color.rgb(8, 12, 18)
+        val CARD_COLOR = Color.rgb(20, 30, 41)
+        val OUTLINE_COLOR = Color.rgb(54, 72, 92)
 
         /** How long the wheel keeps coasting; higher feels slipperier. */
         const val FRICTION_SECONDS = .32f

@@ -47,6 +47,61 @@ resolution, frame rate, bitrate and codec options below only apply if a client l
 | `--output <n>` | `0` | Monitor index |
 | `--no-pad`, `--no-audio` | off | Stream without the controller or sound |
 | `--mouse` | off | Start with mouse and keyboard from the phone allowed. Run the host as administrator for games that run elevated |
+| `--tray` | off | Start hidden in the notification area (used by "Start OmniDeck when I sign in") |
+
+## PC app
+
+The window opens full screen; **F11** or the title-bar button switches to a normal window, and the
+choice is remembered. Pages:
+
+- **Stream**: address and PIN, live stream details, connection quality, missed frames and an
+  **End stream** button.
+- **Library**: Steam and Epic games are found automatically; add other games or whole folders by
+  hand. Filter by Favorites, Recently played or Installed, search, and launch. Each game can have its
+  own stream profile (resolution, frame-rate cap, bitrate, codec, playback mode) and its own display
+  and sound settings. Anything a game leaves unset uses the global settings, then the phone's.
+  Playtime, last played and session history are tracked; the timer can pause when the game isn't in
+  front or nobody is playing.
+- **Performance**: game FPS and frame time, stream FPS, CPU and GPU usage and temperature. An
+  optional on-top overlay shows the same figures over a game.
+- **Settings**: global stream profile, display and sound while streaming, playtime rules,
+  controller shortcuts, startup and tray, and **Export diagnostics**.
+
+**Display and sound while streaming.** OmniDeck can switch the streamed monitor to another
+resolution or refresh rate (including phone shapes such as 2400×1080), mute the PC or move its
+sound to another output, and stream a virtual display. Everything is put back when the stream
+ends. If the PC crashes mid-stream, it's put back the next time OmniDeck starts. Changes are only
+made after the phone enters the right PIN. Notes:
+- Virtual displays need a driver you install yourself, such as Virtual Display Driver or Parsec
+  VDD. Without one, OmniDeck streams a real monitor.
+- On some PCs muting also silences the stream. Use "Play on another device" with an output nobody
+  listens to instead.
+- Moving the sound uses an undocumented Windows interface that Windows' own sound settings use. If
+  a future Windows update breaks it, OmniDeck logs the failure and leaves the sound alone.
+- A game profile changed during a stream applies the next time the phone connects. Phone playback
+  hints need the phone app from this release.
+
+**Controller.** A controller on the PC, or the phone's virtual controller, moves around OmniDeck.
+Hold-button shortcuts (changeable in Settings) are View + Menu to return to the library, View + RB
+for the overlay, and View + Menu + LB + RB for 1.5 seconds to end the stream. Games still see those
+buttons.
+
+**Anti-cheat.** OmniDeck never opens, reads or injects into a game. Playtime only checks which
+programs are running and which window is in front. Temperatures and GPU usage come from standard
+Windows counters; OmniDeck installs no kernel driver for them. Game FPS uses Intel's PresentMon,
+which reads Windows' own event tracing. PresentMon isn't included: to get game FPS, download
+`PresentMon.exe` from github.com/GameTechDev/PresentMon and put it in
+`%LOCALAPPDATA%\OmniDeck\tools`. Without it, the game FPS tile shows a dash.
+
+**Startup and tray.** "Start OmniDeck when I sign in" writes `HKCU\...\CurrentVersion\Run\OmniDeck`,
+which the uninstaller removes. Closing the window can keep OmniDeck running in the notification area.
+
+**Diagnostics.** Export diagnostics saves recent logs, settings, PC and GPU details, stream details
+and the network profile and firewall rule in a zip. It contains local IP addresses but never the PIN
+or the PC's private key.
+
+Settings, the library and cover art are stored in `%LOCALAPPDATA%\OmniDeck`. Developers can set
+`OMNIDECK_DATA_DIR` to use another folder.
 
 ## Phone controls
 
@@ -70,9 +125,22 @@ sensitivity separately, up to 400%. Changes apply immediately and you can swipe 
 the sliders are open. The same settings are in the app's Settings screen.
 
 With mouse and keyboard allowed, a **Pad** button switches the free area to a touchpad: drag moves
-the mouse, tap clicks, two-finger tap right-clicks. To type into a login form, use the touchpad to
-click the field, then tap **Kbd**, enter the text and press **Send**. **Tab**, **Enter** and
-**Delete** send those keys. Text is hidden unless you tick **Show**, and it is never saved.
+the mouse, tap clicks, two-finger tap right-clicks. To type, click the field with the touchpad, then
+tap **Kbd**: the phone keyboard opens and each key goes to the PC as you type. Nothing typed is shown
+or saved on the phone.
+
+A PC key toolbar sits just above the phone keyboard:
+
+- **Ctrl, Alt, Shift, Win** are sticky: tap to use with the next key, tap again to cancel, long-press
+  to keep on until tapped. **Fn** swaps the key row for F1 to F12.
+- The key row has Esc, Tab, Home, End, Ins, Del, PgUp, PgDn, PrtScr, ScrLk, Pause, Menu and Enter.
+- **...** shows arrows and shortcuts (Ctrl+C, Ctrl+V, Ctrl+S, Ctrl+Z, Ctrl+A, Alt+Tab, Start).
+- The pin keeps the toolbar on screen with the phone keyboard closed; the touch controls move up so
+  it never covers them.
+
+The PC presses and releases the modifiers with each key in one go, so a key can never stay held
+down on the PC. Settings on the phone can keep modifiers on after a key, or turn off vibration.
+Older PC versions get Tab and Enter only, with a note to update the PC app.
 
 ## Security
 
@@ -86,6 +154,31 @@ account. The phone remembers it after the first successful pairing and refuses t
 changes, which blocks anyone impersonating the PC later. Do the first pairing on a network you
 trust, because nothing can verify the PC before then. If you reinstall Windows or lose that file,
 use Settings > **Forget saved PCs** on the phone. Never forward port 9050 to the internet.
+
+### UAC prompts and the lock screen
+
+Windows shows UAC prompts and the lock screen on a separate secure desktop that normal apps can't
+see or type on, so by default the phone's picture pauses until the prompt closes. The optional
+**Secure Desktop Helper** (Settings on the PC, or a checkbox in the installer) works the way other
+remote desktop tools do:
+
+- A Windows service runs as LocalSystem from `%ProgramFiles%\OmniDeck Secure Desktop Helper` and keeps
+  one helper process running as SYSTEM in your Windows session.
+- Only while a secure desktop is showing, that process captures it (the same FFmpeg capture, sent to
+  OmniDeck on 127.0.0.1) and types the phone's mouse and keyboard input on it. The normal desktop is
+  always handled by OmniDeck itself.
+- It talks only to the OmniDeck copy an administrator approved: the program file and `OmniDeck.dll`
+  must match SHA-256 hashes stored in `HKLM\SOFTWARE\OmniDeck\SecureDesktopHelper`. After an update,
+  Settings asks you to approve the new version once. OmniDeck checks it is talking to the real helper
+  too.
+- Installing, approving and removing go through Windows' normal UAC prompt. Windows' UAC settings,
+  including "switch to the secure desktop when prompting", are never changed.
+- Its log is `%ProgramData%\OmniDeck\secure-desktop-helper.log`, and it's included in exported
+  diagnostics.
+
+Limits: a program already running as you could tamper with the running OmniDeck and use the helper
+through it, and anything running as administrator can do far more anyway. Other remote desktop tools
+with a secure desktop service share this. Remove the helper in Settings if you don't need it.
 
 ## Updates
 

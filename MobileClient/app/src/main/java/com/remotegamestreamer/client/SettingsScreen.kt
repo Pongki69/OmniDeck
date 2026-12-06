@@ -180,6 +180,15 @@ private fun DisplaySection(settings: AppSettings, onEditLayout: () -> Unit, modi
         SliderRow("Camera up / down", settings.cameraSensitivityYPercent, AppSettings.MIN_CAMERA_SENSITIVITY, AppSettings.MAX_CAMERA_SENSITIVITY, { "$it%" }) {
             settings.cameraSensitivityYPercent = it
         }
+        Divider()
+        Text("PC keyboard toolbar", style = MaterialTheme.typography.titleSmall)
+        SwitchRow("Release Ctrl, Alt, Shift and Win after each key", "Off: they stay on until you tap them again. Long-press one to keep it on either way.", settings.releaseModifiersAfterKey) {
+            settings.releaseModifiersAfterKey = it
+        }
+        SwitchRow("Vibrate on toolbar keys", "A short tap you can feel for each key", settings.keyBarHaptics) { settings.keyBarHaptics = it }
+        SwitchRow("Keep the toolbar on screen", "Show it even when the phone keyboard is closed. The pin on the toolbar does the same.", settings.keyBarPinned) {
+            settings.keyBarPinned = it
+        }
         androidx.compose.material3.Button(onClick = onEditLayout, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
             Text("Edit controller layout")
         }

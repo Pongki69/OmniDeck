@@ -22,10 +22,12 @@ public sealed class MediaSender : IDisposable
     private uint _frameId;
     private uint _audioSeq;
     private readonly bool _audioEnabled;
-    private long _frames, _bytes;
+    private long _frames, _bytes, _sendErrors;
 
     public long Frames => Interlocked.Read(ref _frames);
     public long Bytes => Interlocked.Read(ref _bytes);
+    /// <summary>Video packets Windows refused to send (network down or the phone unreachable).</summary>
+    public long SendErrors => Interlocked.Read(ref _sendErrors);
 
     public MediaSender(SessionInfo session, int fps, SessionKeys keys)
     {
@@ -57,7 +59,7 @@ public sealed class MediaSender : IDisposable
         {
             int length = cipher.Seal(datagram, output);
             try { socket.Send(output.AsSpan(0, length)); }
-            catch (SocketException) { /* phone briefly unreachable: UDP, carry on */ }
+            catch (SocketException) { Interlocked.Increment(ref _sendErrors); /* phone briefly unreachable: UDP, carry on */ }
 
             sent++;
             if (total <= VideoPacketizer.GroupSize || sent % VideoPacketizer.GroupSize != 0) return;

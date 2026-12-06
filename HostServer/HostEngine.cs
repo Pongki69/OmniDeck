@@ -6,7 +6,10 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using Nefarius.ViGEm.Client.Exceptions;
+using RemoteGameStreamer.Host.Automation;
 using RemoteGameStreamer.Host.Capture;
+using RemoteGameStreamer.Host.Profiles;
+using RemoteGameStreamer.Host.Settings;
 using RemoteGameStreamer.Host.Driver;
 using RemoteGameStreamer.Host.Network;
 
@@ -27,6 +30,16 @@ public sealed record HostStatus(
 
 public readonly record struct StreamStats(double Fps, double Mbps);
 
+/// <summary>What the next stream should use: the active game's settings, or the global ones.</summary>
+public sealed record SessionPolicy(StreamProfile Profile, AutomationOptions Automation, string? StreamDisplay, string? GameName);
+
+public enum ConnectionQuality { Good, Unstable, Lost }
+
+/// <summary>Live stream and encoder health, updated every second while a phone is connected.</summary>
+public sealed record StreamHealth(
+    string Codec, string Encoder, int TargetFps, double ActualFps, double Mbps,
+    long FramesBelowTarget, long SendErrors, long? PhoneSilenceMs, ConnectionQuality Connection, string ProfileSource);
+
 /// <summary>Owns everything the host runs. Knows nothing about the window that displays it.</summary>
 public sealed class HostEngine : IDisposable
 {
@@ -42,11 +55,31 @@ public sealed class HostEngine : IDisposable
     private long _lastFrames, _lastBytes;
     private volatile bool _remoteInput;
 
+    // Worked out while negotiating; acted on only once the phone's PIN has been accepted.
+    private (StreamTarget Plan, SessionPolicy Policy, IReadOnlyList<string> Notes)? _pendingPlan;
+    private SessionInfo? _automationSession;
+    private string _profileSource = "Phone settings";
+    private string? _encoderName;
+    private long _framesBelowTarget, _sendErrorsAtStart;
+    private int _secondsStreaming;
+
+    /// <summary>Supplies the profile and automation for each new stream. Null streams with the phone's settings.</summary>
+    public Func<SessionPolicy>? Policy { get; set; }
+
+    /// <summary>Display and sound changes made while streaming.</summary>
+    public SessionAutomation Automation { get; } = new();
+
+    public StreamHealth? Health { get; private set; }
+    public event Action<StreamHealth>? HealthUpdated;
+
     public HostEngine(HostOptions options)
     {
         _options = options;
         _remoteInput = options.Mouse;
     }
+
+    /// <summary>Raised (on the caller's thread) when <see cref="RemoteInputAllowed"/> changes.</summary>
+    public event Action<bool>? RemoteInputChanged;
 
     /// <summary>Whether the phone may use the PC's mouse and keyboard. Turning on takes effect at the next connection.</summary>
     public bool RemoteInputAllowed
@@ -57,6 +90,7 @@ public sealed class HostEngine : IDisposable
             if (_remoteInput == value) return;
             _remoteInput = value;
             _pad?.SetRemoteInput(value);
+            RemoteInputChanged?.Invoke(value);
             AppLog.Info(value
                 ? "Mouse and keyboard from the phone are on. If the phone is already connected, reconnect it to get the Pad and Kbd buttons."
                 : "Mouse and keyboard from the phone are off.");
@@ -140,11 +174,12 @@ public sealed class HostEngine : IDisposable
             var defaults = new StreamDefaults(_options.Codec, _options.MaxHeight, _options.Fps, _options.Bitrate,
                 probe.DesktopWidth, probe.DesktopHeight, hevcAvailable, sampleRate, MouseEnabled: false, Av1Available: av1Available);
 
+            _encoderName = encoderName;
             var sessions = new SessionManager((IPadSink?)pad ?? new NullPadSink(), pin,
                 hello =>
                 {
                     if (hello.AudioPort != 0) _audio?.EnsureStarted(); // retries if there was no device before
-                    return StreamNegotiator.Negotiate(hello, defaults with { DisplayHz = DisplayInfo.PrimaryRefreshHz(), MouseEnabled = _remoteInput && pad != null });
+                    return NegotiateWithPolicy(hello, defaults with { MouseEnabled = _remoteInput && pad != null });
                 });
             var pipeline = new StreamPipeline(ffmpeg, probe.Encoder, _options.Output, _audio);
 
@@ -185,8 +220,66 @@ public sealed class HostEngine : IDisposable
         }
     }
 
+    /// <summary>
+    /// Applies the active game's (or global) profile to the phone's request and plans the display.
+    /// Runs for every Hello, including ones with a wrong PIN, so it must not change anything on the PC.
+    /// </summary>
+    private StreamParameters NegotiateWithPolicy(Protocol.Hello hello, StreamDefaults defaults)
+    {
+        SessionPolicy policy;
+        try
+        {
+            policy = Policy?.Invoke() ?? new SessionPolicy(new StreamProfile(), new AutomationOptions(), null, null);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"Couldn't read the stream profile, so the phone's settings are used: {ex.Message}");
+            policy = new SessionPolicy(new StreamProfile(), new AutomationOptions(), null, null);
+        }
+
+        var resolved = ProfileResolver.Apply(hello, policy.Profile);
+        var plan = SessionAutomation.Plan(policy.Automation, policy.StreamDisplay, _options.Output, defaults.DesktopWidth, defaults.DesktopHeight);
+        int hz = plan.SwitchTo?.RefreshHz is > 0 and var switched ? switched
+            : plan.DeviceName != null && DisplayControl.Current(plan.DeviceName) is { RefreshHz: > 1 } m ? m.RefreshHz
+            : DisplayInfo.PrimaryRefreshHz();
+
+        var p = StreamNegotiator.Negotiate(resolved.Hello, defaults with { DesktopWidth = plan.Width, DesktopHeight = plan.Height, DisplayHz = hz });
+        _pendingPlan = (plan, policy, resolved.Notes);
+        return p with { PlaybackHint = resolved.PlaybackHint, OutputIndex = plan.OutputIndex, ExtendedKeys = hello.SendsExtendedKeys };
+    }
+
+    /// <summary>Ends the stream from the PC. The phone sees the video stop and closes the stream.</summary>
+    public bool EndStream()
+    {
+        bool ended = _sessions?.EndCurrent() == true;
+        if (ended) AppLog.Info("Stream ended from the PC.");
+        return ended;
+    }
+
     private void OnSessionStarted(SessionInfo s)
     {
+        if (_pendingPlan is { } pending)
+        {
+            _pendingPlan = null;
+            var (plan, policy, notes) = pending;
+            _profileSource = policy.GameName != null ? $"{policy.GameName} profile" : policy.Profile.IsEmpty ? "Phone settings" : "Global profile";
+            if (!policy.Profile.IsEmpty) AppLog.Info($"Stream profile: {_profileSource} ({policy.Profile.Describe()}).");
+            foreach (var note in notes) AppLog.Warn(note);
+            if (plan.Note != null) AppLog.Warn(plan.Note);
+            try
+            {
+                Automation.Begin(plan, policy.Automation);
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error($"Stream automation failed, so nothing was changed: {ex.Message}");
+            }
+            _automationSession = s;
+        }
+
+        _framesBelowTarget = 0;
+        _secondsStreaming = 0;
+        _sendErrorsAtStart = 0;
         var p = s.Parameters;
         AppLog.Info($"Phone connected: {s.Control.Address} ({p.Width}x{p.Height}, {p.Fps} FPS, {p.BitrateMbps} Mbps, {p.Codec}, {p.Profile} mode, sound {(s.Audio.Port != 0 ? "on" : "off")})");
         if (p.Codec != p.RequestedCodec)
@@ -226,6 +319,12 @@ public sealed class HostEngine : IDisposable
         var pipeline = _pipeline;
         ThreadPool.QueueUserWorkItem(_ => pipeline?.Stop(s));
 
+        if (ReferenceEquals(_automationSession, s))
+        {
+            _automationSession = null;
+            Automation.End();
+        }
+
         lock (_gate)
         {
             if (ReferenceEquals(Status.Session, s) && Status.State == HostState.Streaming)
@@ -238,12 +337,28 @@ public sealed class HostEngine : IDisposable
         var pipeline = _pipeline;
         if (pipeline == null || Status.State != HostState.Streaming) return;
 
-        var (frames, bytes) = pipeline.ReadCounters();
+        var (frames, bytes, sendErrors) = pipeline.ReadCounters();
         long frameDelta = frames - _lastFrames, byteDelta = bytes - _lastBytes;
         _lastFrames = frames;
         _lastBytes = bytes;
 
-        if (frameDelta >= 0 && byteDelta >= 0) StatsUpdated?.Invoke(new StreamStats(frameDelta, byteDelta * 8 / 1e6));
+        if (frameDelta < 0 || byteDelta < 0) return;
+        double mbps = byteDelta * 8 / 1e6;
+        StatsUpdated?.Invoke(new StreamStats(frameDelta, mbps));
+
+        if (Status.Session is not { } session) return;
+        var p = session.Parameters;
+        // The first seconds include encoder start-up, so they don't count as dropped frames.
+        if (++_secondsStreaming == 3) _sendErrorsAtStart = sendErrors;
+        if (_secondsStreaming > 3) _framesBelowTarget += Math.Max(0, p.Fps - 1 - frameDelta);
+
+        long? silence = _server?.PhoneSilenceMs;
+        var quality = silence switch { null or >= 2500 => ConnectionQuality.Lost, >= 700 => ConnectionQuality.Unstable, _ => ConnectionQuality.Good };
+        Health = new StreamHealth(
+            p.Codec switch { VideoCodec.Hevc => "HEVC", VideoCodec.Av1 => "AV1", _ => "H.264" },
+            _encoderName ?? "—", p.Fps, frameDelta, mbps, _framesBelowTarget,
+            Math.Max(0, sendErrors - _sendErrorsAtStart), silence, quality, _profileSource);
+        HealthUpdated?.Invoke(Health);
     }
 
     public void Stop()
@@ -266,6 +381,10 @@ public sealed class HostEngine : IDisposable
 
     private void ReleaseAll()
     {
+        _automationSession = null;
+        try { Automation.End(); }
+        catch (Exception ex) { AppLog.Warn($"Couldn't undo stream automation: {ex.Message}"); }
+        Health = null;
         _statsTimer?.Dispose();
         _statsTimer = null;
         _server?.Dispose();
@@ -301,7 +420,7 @@ public sealed class HostEngine : IDisposable
         .Select(b => new PcAddress(new IPAddress(b).ToString(), b[0] == 100 && b[1] is >= 64 and <= 127))
         .OrderBy(a => a.IsVpn);
 
-    private static string? FindFfmpeg(string? explicitPath)
+    public static string? FindFfmpeg(string? explicitPath)
     {
         if (explicitPath != null) return File.Exists(explicitPath) ? explicitPath : null;
 

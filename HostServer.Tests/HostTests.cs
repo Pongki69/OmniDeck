@@ -18,8 +18,11 @@ internal sealed class RecordingPad : IPadSink
     public void ProcessInputPacket(ControllerStatePacket packet) => Packets.Add(packet);
     public void Neutralize() => Neutralized++;
 
-    public bool TypeText(string text, byte key)
+    public byte LastModifiers { get; private set; }
+
+    public bool TypeText(string text, byte key, byte modifiers = 0)
     {
+        LastModifiers = modifiers;
         if (KeyboardAllowed) Typed.Add((text, key));
         return KeyboardAllowed;
     }
@@ -411,13 +414,14 @@ public class SessionTests
         return BinaryPrimitives.ReadUInt32LittleEndian(w.AsSpan(8));
     }
 
-    private static byte[] Keyboard(uint token, uint id, string text, byte key = Protocol.KeyNone)
+    private static byte[] Keyboard(uint token, uint id, string text, byte key = Protocol.KeyNone, byte modifiers = 0)
     {
         var d = new byte[Protocol.KeyboardHeaderSize + text.Length * 2];
         Protocol.WriteHeader(d, Protocol.TypeKeyboard);
         BinaryPrimitives.WriteUInt32LittleEndian(d.AsSpan(4), token);
         BinaryPrimitives.WriteUInt32LittleEndian(d.AsSpan(8), id);
         d[12] = key;
+        d[13] = modifiers;
         System.Text.Encoding.Unicode.GetBytes(text, d.AsSpan(Protocol.KeyboardHeaderSize));
         return d;
     }
@@ -436,6 +440,18 @@ public class SessionTests
         Assert.Null(s.HandleDatagram(ping, new IPEndPoint(IPAddress.Parse("192.168.1.99"), 40000), 1));
     }
 
+    [Fact]
+    public void Keyboard_modifiers_reach_the_pad_and_unknown_bits_are_dropped()
+    {
+        var pad = new RecordingPad();
+        var s = new SessionManager(pad, Pin, Params);
+        uint token = Connect(s);
+
+        s.HandleDatagram(Keyboard(token, 1, "c", Protocol.KeyNone, (byte)(Protocol.ModCtrl | 0xF0)), Phone, 1);
+
+        Assert.Equal(("c", Protocol.KeyNone), pad.Typed[0]);
+        Assert.Equal(Protocol.ModCtrl, pad.LastModifiers);
+    }
     [Fact]
     public void Resent_keyboard_message_is_typed_once_and_acknowledged_each_time()
     {
@@ -880,10 +896,13 @@ public class RtpDepacketizerTests
             foreach (var a in new[] { "-hide_banner", "-loglevel", "error", "-f", "obu", "-i", obuFile, "-f", "framemd5", "-" })
                 decode.ArgumentList.Add(a);
             using var process = System.Diagnostics.Process.Start(decode)!;
-            var output = process.StandardOutput.ReadToEndAsync();
+            string stdout = "";
+            var stdoutReader = new Thread(() => stdout = process.StandardOutput.ReadToEnd());
+            stdoutReader.Start();
             string errors = process.StandardError.ReadToEnd();
             process.WaitForExit(20_000);
-            int decoded = output.Result.Split('\n').Count(l => l.Length > 0 && l[0] != '#');
+            stdoutReader.Join();
+            int decoded = stdout.Split('\n').Count(l => l.Length > 0 && l[0] != '#');
 
             Assert.Equal("", errors.Trim());
             Assert.Equal(frames.Count, decoded);

@@ -31,7 +31,7 @@ public sealed class StreamPipeline : IDisposable
             var p = session.Parameters;
             var sender = new MediaSender(session, p.Fps, keys);
             var cts = new CancellationTokenSource();
-            var encoder = new ScreenEncoder(new CaptureSettings(_ffmpeg, _encoder, p.Codec, _output, p.Width, p.Height, p.Fps, p.BitrateMbps, p.Profile));
+            var encoder = new ScreenEncoder(new CaptureSettings(_ffmpeg, _encoder, p.Codec, p.OutputIndex >= 0 ? p.OutputIndex : _output, p.Width, p.Height, p.Fps, p.BitrateMbps, p.Profile));
 
             _sender = sender;
             _cts = cts;
@@ -73,10 +73,10 @@ public sealed class StreamPipeline : IDisposable
         sender?.Dispose();
     }
 
-    public (long Frames, long Bytes) ReadCounters()
+    public (long Frames, long Bytes, long SendErrors) ReadCounters()
     {
         var sender = _sender;
-        return sender == null ? (0, 0) : (sender.Frames, sender.Bytes);
+        return sender == null ? (0, 0, 0) : (sender.Frames, sender.Bytes, sender.SendErrors);
     }
 
     public void Dispose()

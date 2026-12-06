@@ -16,12 +16,12 @@ import android.widget.TextView
 
 /** Shared visual tokens and touch feedback for the native Android screens. */
 object AppUi {
-    val background = Color.rgb(5, 11, 26)
-    val surface = Color.rgb(14, 26, 51)
-    val elevatedSurface = Color.rgb(22, 38, 74)
-    val accent = Color.rgb(39, 211, 245)
-    val textPrimary = Color.rgb(245, 249, 255)
-    val textSecondary = Color.rgb(169, 190, 219)
+    val background = Color.rgb(8, 12, 18)
+    val surface = Color.rgb(20, 30, 41)
+    val elevatedSurface = Color.rgb(31, 43, 56)
+    val accent = Color.rgb(120, 240, 200)
+    val textPrimary = Color.rgb(243, 246, 249)
+    val textSecondary = Color.rgb(170, 181, 195)
 
     fun styleButton(button: Button, primary: Boolean = false) {
         val radius = button.resources.displayMetrics.density * 14f
@@ -31,11 +31,11 @@ object AppUi {
             cornerRadius = radius
             setColor(if (primary) accent else elevatedSurface)
             setStroke((button.resources.displayMetrics.density).toInt().coerceAtLeast(1),
-                if (primary) Color.TRANSPARENT else Color.rgb(42, 63, 102))
+                if (primary) Color.TRANSPARENT else Color.rgb(54, 72, 92))
         }
         val rippleColor = if (primary) Color.argb(45, 0, 0, 0) else Color.argb(50, 255, 255, 255)
         button.background = RippleDrawable(ColorStateList.valueOf(rippleColor), base, null)
-        button.setTextColor(if (primary) Color.rgb(4, 32, 46) else textPrimary)
+        button.setTextColor(if (primary) Color.rgb(6, 35, 25) else textPrimary)
         button.textSize = if (isPhone) 14f else 15f
         button.isAllCaps = false
         val density = button.resources.displayMetrics.density
@@ -61,13 +61,13 @@ object AppUi {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = 12f * spinner.resources.displayMetrics.density
             setColor(surface)
-            setStroke((spinner.resources.displayMetrics.density).toInt().coerceAtLeast(1), Color.rgb(42, 63, 102))
+            setStroke((spinner.resources.displayMetrics.density).toInt().coerceAtLeast(1), Color.rgb(54, 72, 92))
         }
         spinner.setPopupBackgroundDrawable(GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = 12f * spinner.resources.displayMetrics.density
             setColor(elevatedSurface)
-            setStroke((spinner.resources.displayMetrics.density).toInt().coerceAtLeast(1), Color.rgb(58, 84, 130))
+            setStroke((spinner.resources.displayMetrics.density).toInt().coerceAtLeast(1), Color.rgb(70, 92, 116))
         })
     }
 

@@ -13,3 +13,10 @@ local.properties
 *.user
 .vs/
 .idea/
+
+# Local downloads and logs that are not part of the source
+PresentMon-*.zip
+gradle-test.log
+
+# Built installer (rebuild with Inno Setup)
+OmniDeck-Setup.exe

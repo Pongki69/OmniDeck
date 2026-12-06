@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text.RegularExpressions;
 using RemoteGameStreamer.Host.Network;
+using RemoteGameStreamer.Host.SecureDesktop;
 
 namespace RemoteGameStreamer.Host.Capture;
 
@@ -150,24 +151,96 @@ public sealed class ScreenEncoder
         return args.ToArray();
     }
 
-    /// <summary>Runs until cancelled, restarting FFmpeg if capture is lost (for example on a resolution change).</summary>
+    /// <summary>
+    /// Runs until cancelled, restarting FFmpeg if capture is lost (for example on a resolution change).
+    /// While a UAC prompt or the lock screen has the screen, frames come from the secure desktop helper
+    /// instead, if it's installed; the phone just keeps receiving the same stream.
+    /// </summary>
     public void Run(EncodedFrame onFrame, CancellationToken token)
     {
+        bool toldNoHelper = false;
         while (!token.IsCancellationRequested)
         {
-            RunOnce(onFrame, token, out string lastError);
+            var helper = SecureDesktopClient.Current;
+            if (helper is { SecureActive: true })
+            {
+                if (helper.IsConnected)
+                {
+                    toldNoHelper = false;
+                    RunThroughHelper(helper, onFrame, token);
+                    continue;
+                }
+                if (!toldNoHelper)
+                {
+                    AppLog.Warn("A Windows security prompt or the lock screen is showing. Windows hides it from apps; " +
+                        "install the Secure Desktop Helper in Settings to see and answer it from your phone. Streaming resumes when it closes.");
+                    toldNoHelper = true;
+                }
+                if (token.WaitHandle.WaitOne(250)) return;
+                continue;
+            }
+            if (toldNoHelper)
+            {
+                AppLog.Info("The security prompt closed. Streaming the desktop again.");
+                toldNoHelper = false;
+            }
+
+            RunOnce(onFrame, token, out string lastError, out bool sourceChanged);
             if (token.IsCancellationRequested) return;
+            if (sourceChanged || SecureDesktopClient.Current?.SecureActive == true) continue; // not a failure: switch straight away
 
             AppLog.Warn($"Capture stopped ({lastError}). Restarting...");
             if (token.WaitHandle.WaitOne(1000)) return;
         }
     }
 
-    private void RunOnce(EncodedFrame onFrame, CancellationToken token, out string lastError)
+    private static Socket OpenRtpSocket(out int port)
     {
-        using var rtp = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp) { ReceiveBufferSize = 8 * 1024 * 1024, ReceiveTimeout = 200 };
+        var rtp = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp) { ReceiveBufferSize = 8 * 1024 * 1024, ReceiveTimeout = 200 };
         rtp.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-        int port = ((IPEndPoint)rtp.LocalEndPoint!).Port;
+        port = ((IPEndPoint)rtp.LocalEndPoint!).Port;
+        return rtp;
+    }
+
+    /// <summary>The helper captures the secure desktop with the same settings and sends RTP to our port.</summary>
+    private void RunThroughHelper(SecureDesktopClient helper, EncodedFrame onFrame, CancellationToken token)
+    {
+        using var rtp = OpenRtpSocket(out int port);
+        if (!helper.TryStartCapture(CaptureRequest.From(_settings, port)))
+        {
+            token.WaitHandle.WaitOne(500);
+            return;
+        }
+        AppLog.Info("A Windows security prompt or the lock screen is showing; streaming it through the Secure Desktop Helper.");
+
+        var depacketizer = new RtpDepacketizer(_settings.Codec);
+        var buffer = new byte[4096];
+        try
+        {
+            while (!token.IsCancellationRequested && helper.SecureActive && helper.CaptureRunning)
+            {
+                int n;
+                try { n = rtp.Receive(buffer); }
+                catch (SocketException e) when (e.SocketErrorCode == SocketError.TimedOut) { continue; }
+                if (depacketizer.Push(buffer.AsSpan(0, n), out var frame, out bool keyframe))
+                    onFrame(frame, keyframe);
+            }
+            if (!token.IsCancellationRequested && helper.SecureActive && !helper.CaptureRunning)
+            {
+                AppLog.Warn($"The helper stopped capturing the secure desktop ({helper.LastError ?? "no reason given"}). Retrying...");
+                token.WaitHandle.WaitOne(1000);
+            }
+        }
+        finally
+        {
+            helper.StopCapture();
+        }
+    }
+
+    private void RunOnce(EncodedFrame onFrame, CancellationToken token, out string lastError, out bool sourceChanged)
+    {
+        sourceChanged = false;
+        using var rtp = OpenRtpSocket(out int port);
 
         var psi = new ProcessStartInfo(_settings.FfmpegPath) { RedirectStandardError = true, RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true };
         foreach (var a in BuildArguments(_settings, port)) psi.ArgumentList.Add(a);
@@ -182,10 +255,22 @@ public sealed class ScreenEncoder
         var depacketizer = new RtpDepacketizer(_settings.Codec);
         var buffer = new byte[4096];
 
+        long nextDesktopCheck = 0;
         try
         {
             while (!token.IsCancellationRequested)
             {
+                // A UAC prompt takes the screen away from this capture; hand over without waiting for FFmpeg to give up.
+                if (Environment.TickCount64 >= nextDesktopCheck)
+                {
+                    nextDesktopCheck = Environment.TickCount64 + 100;
+                    if (SecureDesktopClient.Current?.SecureActive == true)
+                    {
+                        sourceChanged = true;
+                        break;
+                    }
+                }
+
                 int n;
                 try { n = rtp.Receive(buffer); }
                 catch (SocketException e) when (e.SocketErrorCode == SocketError.TimedOut)

@@ -23,7 +23,9 @@ import android.widget.Toast
 import com.remotegamestreamer.client.audio.AudioPlayer
 import com.remotegamestreamer.client.decoder.FrameReassembler
 import com.remotegamestreamer.client.decoder.VideoRenderSurface
+import com.remotegamestreamer.client.input.KeyAccessoryBar
 import com.remotegamestreamer.client.input.KeyboardSender
+import com.remotegamestreamer.client.input.ModifierLatch
 import com.remotegamestreamer.client.input.HudLayout
 import com.remotegamestreamer.client.input.PhysicalGamepadState
 import com.remotegamestreamer.client.input.RemoteKeyboardView
@@ -53,6 +55,13 @@ class StreamActivity : Activity() {
     private val videoBytes = java.util.concurrent.atomic.AtomicLong()
     private var remoteKeyboardShown = false
     private lateinit var remoteKeyboard: RemoteKeyboardView
+    private lateinit var keyBar: KeyAccessoryBar
+    private val modifierLatch = ModifierLatch()
+    /** Phone keyboard state from the window insets, and how far up it reaches (0 when unknown). */
+    private var imeVisible = false
+    private var imeHeight = 0
+    private var sideInsetLeft = 0
+    private var sideInsetRight = 0
     private var sensitivityDialog: AlertDialog? = null
     private var audio: AudioPlayer? = null
     private var videoThread: Thread? = null
@@ -154,9 +163,22 @@ class StreamActivity : Activity() {
             recordingListener.accept(state)
         }
 
+        modifierLatch.releaseAfterKey = settings.releaseModifiersAfterKey
+        keyBar = KeyAccessoryBar(this, modifierLatch).apply {
+            haptics = settings.keyBarHaptics
+            pinned = settings.keyBarPinned
+            visibility = View.GONE
+            onSend = { key, text, modifiers -> keyboard?.send(text, key, modifiers) }
+            onPinChanged = { pinned ->
+                settings.keyBarPinned = pinned
+                updateKeyBar()
+            }
+            onKeyboardToggle = ::toggleRemoteKeyboard
+        }
+
         remoteKeyboard = RemoteKeyboardView(this).apply {
-            onText = { text -> keyboard?.send(text, Protocol.KEY_NONE) }
-            onKey = { key -> keyboard?.send("", key) }
+            onText = ::typeFromPhoneKeyboard
+            onKey = { key -> keyboard?.send("", key, keyBar.consumeModifiers()) }
         }
 
         streamRoot = FrameLayout(this).apply {
@@ -164,8 +186,10 @@ class StreamActivity : Activity() {
             addView(video, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER))
             addView(hud, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
             addView(remoteKeyboard, FrameLayout.LayoutParams(1, 1)) // invisible typing target
+            addView(keyBar, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
         }
         setContentView(streamRoot)
+        watchPhoneKeyboard()
         // The phone keyboard slides over the game instead of squashing the video.
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
         if (settings.performanceOverlay) startPerformanceOverlay()
@@ -189,7 +213,14 @@ class StreamActivity : Activity() {
                     return
                 }
                 session = client
-                video.smoothPacing = settings.smoothPlayback || settings.recordingMode
+                // A game profile on the PC may pick the playback mode. Recording mode still wins,
+                // because without smooth pacing a screen recording stutters.
+                video.smoothPacing = when {
+                    settings.recordingMode -> true
+                    welcome.playbackHint == Protocol.PLAYBACK_HINT_SMOOTH -> true
+                    welcome.playbackHint == Protocol.PLAYBACK_HINT_LOWEST_LATENCY -> false
+                    else -> settings.smoothPlayback
+                }
                 video.configure(welcome.codec, welcome.width, welcome.height, welcome.fps)
                 if (welcome.codec != request.codec) {
                     val names = mapOf(Protocol.VIDEO_H264 to "H.264", Protocol.VIDEO_HEVC to "HEVC", Protocol.VIDEO_AV1 to "AV1")
@@ -218,8 +249,13 @@ class StreamActivity : Activity() {
                 }.also { it.start() }
                 // Always created: it also times pings for the performance overlay.
                 keyboardAllowed = welcome.mouseEnabled
+
                 keyboard = KeyboardSender(client.control, welcome.token, client.keys, ::onKeyboardResult).apply {
                     measurePing = settings.performanceOverlay
+                }
+                keyBar.post {
+                    keyBar.extendedKeys = welcome.extendedKeys
+                    updateKeyBar()
                 }
                 if (request.sound) {
                     audio = AudioPlayer(client.audio, client.host, welcome.sampleRate, client.keys.audio,
@@ -265,6 +301,102 @@ class StreamActivity : Activity() {
             remoteKeyboard.requestFocus()
             imm.showSoftInput(remoteKeyboard, InputMethodManager.SHOW_IMPLICIT)
             remoteKeyboardShown = true
+        }
+        // Older Android doesn't report the phone keyboard through insets; go by what was asked for.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            imeVisible = remoteKeyboardShown
+            updateKeyBar()
+        }
+    }
+
+    /**
+     * Text from the phone keyboard. With Ctrl, Alt, Win (or Shift) on in the toolbar, the first
+     * character becomes a shortcut such as Ctrl+C and the rest is typed normally.
+     */
+    private fun typeFromPhoneKeyboard(text: String) {
+        val modifiers = keyBar.consumeModifiers()
+        val sender = keyboard ?: return
+        if (modifiers == 0 || text.isEmpty()) {
+            sender.send(text, Protocol.KEY_NONE)
+            return
+        }
+        val first = String(Character.toChars(text.codePointAt(0)))
+        sender.send(first, Protocol.KEY_NONE, modifiers)
+        text.substring(first.length).takeIf { it.isNotEmpty() }?.let { sender.send(it, Protocol.KEY_NONE) }
+    }
+
+    /** Follows the phone keyboard (and rotation) so the toolbar sits right on top of it. */
+    private fun watchPhoneKeyboard() {
+        streamRoot.setOnApplyWindowInsetsListener { _, insets ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val ime = android.view.WindowInsets.Type.ime()
+                imeVisible = insets.isVisible(ime)
+                imeHeight = if (imeVisible) insets.getInsets(ime).bottom else 0
+                val sides = insets.getInsets(android.view.WindowInsets.Type.displayCutout())
+                sideInsetLeft = sides.left
+                sideInsetRight = sides.right
+            } else {
+                @Suppress("DEPRECATION")
+                val cutout = insets.displayCutout
+                sideInsetLeft = cutout?.safeInsetLeft ?: 0
+                sideInsetRight = cutout?.safeInsetRight ?: 0
+            }
+            updateKeyBar()
+            insets
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            // Slide with the keyboard instead of jumping when its animation ends.
+            streamRoot.setWindowInsetsAnimationCallback(object : android.view.WindowInsetsAnimation.Callback(DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
+                override fun onProgress(insets: android.view.WindowInsets, running: MutableList<android.view.WindowInsetsAnimation>): android.view.WindowInsets {
+                    val bottom = insets.getInsets(android.view.WindowInsets.Type.ime()).bottom
+                    if (keyBar.visibility == View.VISIBLE && bottom > 0) keyBar.translationY = -bottom.toFloat()
+                    return insets
+                }
+            })
+        } else {
+            // Before Android 11 the keyboard's height comes from the visible part of the window.
+            val frame = android.graphics.Rect()
+            streamRoot.viewTreeObserver.addOnGlobalLayoutListener {
+                streamRoot.getWindowVisibleDisplayFrame(frame)
+                val covered = (streamRoot.rootView.height - frame.bottom).coerceAtLeast(0)
+                val height = if (covered > 80 * resources.displayMetrics.density) covered else 0
+                if (height != imeHeight) {
+                    imeHeight = height
+                    updateKeyBar()
+                }
+            }
+        }
+    }
+
+    /**
+     * Shows the toolbar while the phone keyboard is open (or always, when pinned) and puts it
+     * just above the keyboard. Pinned with the keyboard closed, the touch controls move up so
+     * the bar never covers them. Closing it lets go of every modifier.
+     */
+    private fun updateKeyBar() {
+        if (!::keyBar.isInitialized) return
+        val show = keyboard != null && keyboardAllowed && (imeVisible || keyBar.pinned)
+        val hudParams = hud.layoutParams as? FrameLayout.LayoutParams
+        if (!show) {
+            if (keyBar.visibility == View.VISIBLE) keyBar.releaseAll()
+            keyBar.visibility = View.GONE
+            if (hudParams != null && hudParams.bottomMargin != 0) hud.layoutParams = hudParams.apply { bottomMargin = 0 }
+            return
+        }
+        if (!imeVisible) modifierLatch.clearLatched()
+        keyBar.visibility = View.VISIBLE
+        // Keyboard open but its height unknown (some older phones): dock at the top, clear of it.
+        val atTop = imeVisible && imeHeight == 0
+        val params = keyBar.layoutParams as FrameLayout.LayoutParams
+        params.gravity = if (atTop) Gravity.TOP else Gravity.BOTTOM
+        params.leftMargin = sideInsetLeft
+        params.rightMargin = sideInsetRight
+        keyBar.layoutParams = params
+        keyBar.translationY = if (atTop) 0f else -imeHeight.toFloat()
+        keyBar.post {
+            val inset = if (!imeVisible && keyBar.visibility == View.VISIBLE) keyBar.height else 0
+            val current = hud.layoutParams as? FrameLayout.LayoutParams ?: return@post
+            if (current.bottomMargin != inset) hud.layoutParams = current.apply { bottomMargin = inset }
         }
     }
 
@@ -425,16 +557,26 @@ class StreamActivity : Activity() {
         val buffer = ByteArray(1500)
         val plain = ByteArray(1500)
         val packet = DatagramPacket(buffer, buffer.size)
+        // The PC sends frames continuously, so a long silence means it ended the stream or the network dropped.
+        client.video.soTimeout = 1000
+        var lastVideo = android.os.SystemClock.elapsedRealtime()
 
         while (!closing) {
             try {
                 client.video.receive(packet)
+            } catch (_: java.net.SocketTimeoutException) {
+                if (android.os.SystemClock.elapsedRealtime() - lastVideo > VIDEO_SILENCE_LIMIT_MS) {
+                    fail("The PC ended the stream, or the connection was lost.")
+                    return
+                }
+                continue
             } catch (_: SocketException) {
                 return // socket closed on teardown
             }
             if (packet.address != client.host) continue
             val length = client.keys.video.open(buffer, packet.length, plain)
             if (length >= 0) {
+                lastVideo = android.os.SystemClock.elapsedRealtime()
                 videoBytes.addAndGet(packet.length.toLong())
                 reassembler.push(plain, length)
             }
@@ -449,7 +591,7 @@ class StreamActivity : Activity() {
             typeface = android.graphics.Typeface.MONOSPACE
             setPadding(dp(8), dp(4), dp(8), dp(4))
             background = android.graphics.drawable.GradientDrawable().apply {
-                setColor(Color.argb(170, 5, 11, 26))
+                setColor(Color.argb(170, 8, 12, 18))
                 cornerRadius = dp(8).toFloat()
             }
         }
@@ -498,6 +640,16 @@ class StreamActivity : Activity() {
     override fun onResume() {
         super.onResume()
         if (::settings.isInitialized && ::hud.isInitialized) hud.setTouchDragCameraEnabled(settings.touchDragCamera)
+        if (::keyBar.isInitialized) {
+            modifierLatch.releaseAfterKey = settings.releaseModifiersAfterKey
+            keyBar.haptics = settings.keyBarHaptics
+        }
+    }
+
+    override fun onPause() {
+        // Nothing stays switched on while the player is away.
+        if (::keyBar.isInitialized) keyBar.releaseAll()
+        super.onPause()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -540,5 +692,7 @@ class StreamActivity : Activity() {
     companion object {
         const val EXTRA_HOST = "host"
         const val EXTRA_PIN = "pin"
+        /** No video for this long ends the stream screen. Covers encoder start-up with room to spare. */
+        private const val VIDEO_SILENCE_LIMIT_MS = 6000L
     }
 }
