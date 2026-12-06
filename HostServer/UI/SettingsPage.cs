@@ -646,7 +646,9 @@ public sealed class SettingsPage : UserControl
         var about = Forms.MenuCard("About OmniDeck", null,
             Forms.MenuRow("Version", Version, () => CheckUpdatesRequested?.Invoke(), "", "Click to check for updates").Button,
             Forms.MenuRow("Diagnostics", "Export", () => ExportDiagnosticsRequested?.Invoke(), "→",
-                "Logs, settings and system details in one zip. Never the PIN or the PC's private key.").Button);
+                "Logs, settings and system details in one zip. Never the PIN or the PC's private key.").Button,
+            Forms.MenuRow("Support OmniDeck", "Donate", () => DonateWindow.Open(Window.GetWindow(this)), "♥",
+                "Scan the QR code with GCash or any InstaPay app").Button);
 
         return Stack(Pair(Stack(startup, AccountCard()), Stack(playtime, about)));
     }

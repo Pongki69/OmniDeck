@@ -1,6 +1,9 @@
 package com.remotegamestreamer.client
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.window.Dialog
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.ModalBottomSheet
@@ -284,11 +287,16 @@ private fun AppearanceSection(settings: AppSettings, modifier: Modifier) {
 private fun AppSection(settings: AppSettings, versionLabel: String, onCheckUpdates: () -> Unit, modifier: Modifier) {
     var hosts by remember { mutableStateOf(settings.savedHosts()) }
     var forgetting by remember { mutableStateOf<String?>(null) }
+    var donating by remember { mutableStateOf(false) }
 
     Section("App & connection", modifier) {
         OutlinedButton(onClick = onCheckUpdates, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
             Text("Check for updates · $versionLabel")
         }
+        OutlinedButton(onClick = { donating = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+            Text("♥  Donate")
+        }
+        if (donating) DonateDialog { donating = false }
         SwitchRow(
             "One connection for video and sound",
             "Needed to stream through routers and over the internet. Turn off only if the stream stops working, then tell us.",
@@ -542,5 +550,21 @@ private fun SwitchRow(label: String, description: String, initial: Boolean, onCh
             Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Switch(checked = checked, onCheckedChange = { checked = it; onChange(it) })
+    }
+}
+
+/** The donation QR code, nothing else: scanned with GCash or any InstaPay app. Tap outside or Back to close. */
+@Composable
+private fun DonateDialog(onDismiss: () -> Unit) {
+    Dialog(onDismissRequest = onDismiss) {
+        Box(
+            Modifier.clip(RoundedCornerShape(20.dp)).background(Color.White).padding(20.dp).clickable(onClick = onDismiss),
+        ) {
+            Image(
+                painterResource(R.drawable.donate_qr),
+                contentDescription = "Donation QR code",
+                modifier = Modifier.size(300.dp),
+            )
+        }
     }
 }

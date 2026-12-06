@@ -78,6 +78,8 @@ public static class StartupRegistration
     /// <summary>Adds or removes the entry. The entry always points at the running copy, so updates keep it valid.</summary>
     public static void Set(bool enabled, bool minimized)
     {
+        // A developer copy (OMNIDECK_DATA_DIR) shares this registry value with the installed app: leave it alone.
+        if (Environment.GetEnvironmentVariable("OMNIDECK_DATA_DIR") is { Length: > 0 }) return;
         try
         {
             using var key = Registry.CurrentUser.CreateSubKey(RunKey);

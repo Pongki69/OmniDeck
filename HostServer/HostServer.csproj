@@ -23,6 +23,8 @@
   <ItemGroup>
     <Resource Include="Assets\omnideck.png" />
     <Resource Include="Assets\omnideck.ico" />
+    <!-- The donation QR code shown by Settings → Support OmniDeck. -->
+    <Resource Include="Assets\donate-qr.png" />
     <!-- The same controller pictures as the phone app's controller screen. -->
     <Resource Include="Assets\controller-front.png" />
     <Resource Include="Assets\controller-top.png" />

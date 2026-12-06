@@ -24,3 +24,6 @@ OmniDeck-Setup.exe
 # Cloud project IDs for Google sign-in (see docs/CLOUD_SETUP.md); each build points at its own project
 MobileClient/cloud.properties
 cloud-config.json
+
+# The donation QR source picture (shows the account name and number); only the cropped code is used.
+QRCODE.*
