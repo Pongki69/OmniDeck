@@ -1,222 +1,280 @@
+<div align="center">
+
+<img src="Branding/icon.png" width="120" alt="OmniDeck icon" />
+
 # OmniDeck
 
-Streams a Windows PC's screen and audio to an Android phone over local Wi-Fi, and sends the
-phone's touch controls back as a virtual Xbox 360 controller (ViGEmBus). The game process is
-never hooked, inspected or modified.
+**Play your PC games on your Android phone, and keep track of every hour you play.**
 
-## First-time setup
+[![Latest release](https://img.shields.io/github/v/release/Pongki69/OmniDeck?label=download&color=2ea043)](https://github.com/Pongki69/OmniDeck/releases/latest)
+![Windows 10/11](https://img.shields.io/badge/PC-Windows%2010%20%7C%2011-0078D4)
+![Android 8+](https://img.shields.io/badge/phone-Android%208%2B-3DDC84)
+![Encrypted](https://img.shields.io/badge/stream-AES--256--GCM-8A2BE2)
 
-1. Download and run `OmniDeck-Setup.exe` from the [latest GitHub release](https://github.com/Pongki69/OmniDeck/releases/latest). It installs the self-contained Windows app and FFmpeg, and adds a private-network-only, local-subnet firewall rule for the streaming port. Windows asks for administrator permission for this rule.
-2. Keep the optional ViGEmBus driver selected in Setup if you want phone touch controls to appear as an Xbox controller on the PC. It is a third-party kernel driver, so its installer asks for administrator permission. The ViGEmBus project is retired; see its [end-of-life notice](https://docs.nefarius.at/projects/ViGEm/End-of-Life/). OmniDeck streaming can still run without this driver, but virtual controller input will not work.
-3. Install `OmniDeck.apk` on the phone.
+[Download](https://github.com/Pongki69/OmniDeck/releases/latest) · [How it works](#how-it-works) · [Playtime stats](#playtime-stats-and-google-sign-in) · [Security](#security) · [Development](#development)
 
-## Running
+</div>
 
-1. Open OmniDeck from the Start menu or desktop shortcut. The installer includes FFmpeg and the .NET runtime.
-2. Put the phone on the same network, open the app, and enter the PC address and PIN shown in the
-   window. The PIN changes on each launch unless you pass `--pin`.
+---
 
-Uninstalling OmniDeck removes its firewall rule but leaves ViGEmBus installed because other controller apps may use it. Logs are shown in the window and saved in `%LOCALAPPDATA%\OmniDeck\logs`.
+OmniDeck has two parts: a **Windows app** that captures your screen and sound, and an **Android app** that shows the stream and sends your touches, controller and keyboard back. In the background the PC app also works as a **playtime tracker**. It records every session of every game, whether or not you stream, and the phone shows the stats as charts.
 
-For 120 FPS, set the PC monitor to 120 Hz or higher in Windows display settings and choose 120 FPS
-in the app. The stream can't exceed the monitor's refresh rate.
+## Features
 
-To change the app icons, save the artwork as `Branding/icon.png`, run
-`python Branding/apply_icon.py`, and rebuild.
+| | |
+|---|---|
+| 🎮 **Stream games** | Up to 4K and 120 FPS with hardware encoding (NVIDIA NVENC or AMD AMF) in H.264, HEVC or AV1, with sound. |
+| 🕹️ **Controls** | Touch controller with a layout editor, Bluetooth/USB gamepads, touchpad mouse, and a full PC keyboard with Ctrl, Alt, Win and F-keys. Input reaches the PC as a virtual Xbox 360 controller. |
+| 📚 **Game library** | Finds Steam and Epic games by itself. Add any other game by hand, give each game its own stream settings, and launch games from the phone. |
+| ⏱️ **Playtime tracker** | Counts time per game, per session and per day while OmniDeck sits in the tray. It can pause when the game isn't in front or you stop playing. |
+| 📊 **Stats on your phone** | Day, week, month and year charts with per-game bars, a list of every game you've played, and steps back to earlier periods. |
+| ☁️ **Google sign-in** | Stats sync to the cloud and are backed up to your own Google Drive. Plays recorded offline upload when the PC is back online. |
+| 📈 **Performance** | Game FPS, frame time, CPU/GPU usage, temperature and power, plus an optional on-screen overlay. |
+| 🔐 **Private** | PIN or password pairing, end-to-end encryption, and no hooks into games. |
 
-The virtual controller exists only while the phone is connected. Mouse and keyboard input from
-the phone are off each time the host starts. Tick **Allow mouse and keyboard from phone** in the
-host window (or start it with `--mouse`) before the phone connects.
+## How it works
 
-Physical Android controllers are forwarded as ordinary controller button and stick state to the
-same virtual Xbox 360 device. OmniDeck does not inspect or modify game processes, inject into a
-game, automate inputs, or add game-specific integrations. This design avoids those techniques,
-but each game's current terms and anti-cheat rules are controlled by its publisher and can change;
-no remote-input tool can guarantee a publisher will permit it.
+```mermaid
+flowchart LR
+    subgraph PC["🖥️ Windows PC: OmniDeck.exe"]
+        CAP["Screen + sound capture<br/>(FFmpeg, NVENC / AMF)"]
+        PAD["Virtual Xbox controller<br/>(ViGEmBus)"]
+        TRK["Playtime tracker"]
+        LIB[("Library + stats<br/>on the PC")]
+        TRK --> LIB
+    end
 
-Resolution, frame rate, bitrate, codec and sound are chosen in the app's Settings screen. The
-resolution, frame rate, bitrate and codec options below only apply if a client leaves them unset.
+    subgraph PHONE["📱 Android: OmniDeck app"]
+        VIEW["Video player"]
+        CTRL["Touch controls, gamepad,<br/>touchpad, keyboard"]
+        STATS["Stats charts"]
+    end
 
-| Option | Default | Meaning |
-| --- | --- | --- |
-| `--encoder auto\|nvenc\|amf` | `auto` | `auto` tests NVENC, then AMF, and uses the first that works |
-| `--codec h264\|hevc` | `h264` | Video codec |
-| `--bitrate <Mbps>` | `30` | Lower this if the picture breaks up on weak Wi-Fi |
-| `--fps <n>` | `60` | Capture rate |
-| `--max-height <px>` | `1080` | Larger desktops are scaled down to this |
-| `--output <n>` | `0` | Monitor index |
-| `--no-pad`, `--no-audio` | off | Stream without the controller or sound |
-| `--mouse` | off | Start with mouse and keyboard from the phone allowed. Run the host as administrator for games that run elevated |
-| `--tray` | off | Start hidden in the notification area (used by "Start OmniDeck when I sign in") |
+    subgraph CLOUD["☁️ Your Google account"]
+        FS[("Firestore:<br/>your stats")]
+        DRIVE[("Google Drive<br/>app folder backup")]
+    end
 
-## PC app
+    CAP -- "encrypted video + audio (UDP)" --> VIEW
+    CTRL -- "encrypted input (UDP)" --> PAD
+    LIB -- "upload after each change" --> FS
+    LIB -- "hourly backup" --> DRIVE
+    FS -- "download when you open stats" --> STATS
+```
 
-The window opens full screen; **F11** or the title-bar button switches to a normal window, and the
-choice is remembered. Pages:
+1. **Pairing.** The phone finds the PC on your Wi-Fi, or you type its address. You enter the 6-digit PIN shown on the PC, or set an access password once and skip the PIN from then on. Both sides agree on fresh encryption keys for every connection.
+2. **Streaming.** The PC captures the monitor with Windows' Desktop Duplication and encodes it on the graphics card. It sends the video and sound to the phone over UDP. The phone decodes it in hardware and sends input back the same way.
+3. **Input.** Taps, sticks and buttons become a virtual Xbox controller on the PC, so games see an ordinary gamepad. Mouse and keyboard from the phone are off until you allow them on the PC.
+4. **Tracking.** The tracker watches which programs are running and which window is in front, and writes sessions to the library on the PC. It runs whenever OmniDeck is open, tray included, so you don't need to stream.
+5. **Syncing.** When you're signed in with Google, the PC uploads your stats to your Firebase database and backs them up to a hidden app folder in your Google Drive. The phone signs in with the same account and downloads them. It keeps a copy, so the stats still show offline.
 
-- **Stream**: address and PIN, live stream details, connection quality, missed frames and an
-  **End stream** button.
-- **Library**: Steam and Epic games are found automatically; add other games or whole folders by
-  hand. Filter by Favorites, Recently played or Installed, search, and launch. Each game can have its
-  own stream profile (resolution, frame-rate cap, bitrate, codec, playback mode) and its own display
-  and sound settings. Anything a game leaves unset uses the global settings, then the phone's.
-  Playtime, last played and session history are tracked; the timer can pause when the game isn't in
-  front or nobody is playing.
-- **Performance**: game FPS and frame time, stream FPS, CPU and GPU usage and temperature. An
-  optional on-top overlay shows the same figures over a game.
-- **Settings**: global stream profile, display and sound while streaming, playtime rules,
-  controller shortcuts, startup and tray, and **Export diagnostics**.
+> [!NOTE]
+> The phone and PC connect directly: on the same Wi-Fi, or from anywhere with [Tailscale](https://tailscale.com) on both. The stream never passes through a cloud server. Only your stats go to the cloud, and only after you sign in.
 
-**Display and sound while streaming.** OmniDeck can switch the streamed monitor to another
-resolution or refresh rate (including phone shapes such as 2400×1080), mute the PC or move its
-sound to another output, and stream a virtual display. Everything is put back when the stream
-ends. If the PC crashes mid-stream, it's put back the next time OmniDeck starts. Changes are only
-made after the phone enters the right PIN. Notes:
-- Virtual displays need a driver you install yourself, such as Virtual Display Driver or Parsec
-  VDD. Without one, OmniDeck streams a real monitor.
-- On some PCs muting also silences the stream. Use "Play on another device" with an output nobody
-  listens to instead.
-- Moving the sound uses an undocumented Windows interface that Windows' own sound settings use. If
-  a future Windows update breaks it, OmniDeck logs the failure and leaves the sound alone.
-- A game profile changed during a stream applies the next time the phone connects. Phone playback
-  hints need the phone app from this release.
+## Getting started
 
-**Controller.** A controller on the PC, or the phone's virtual controller, moves around OmniDeck.
-Hold-button shortcuts (changeable in Settings) are View + Menu to return to the library, View + RB
-for the overlay, and View + Menu + LB + RB for 1.5 seconds to end the stream. Games still see those
-buttons.
+### 1. Install on the PC
 
-**Anti-cheat.** OmniDeck never opens, reads or injects into a game. Playtime only checks which
-programs are running and which window is in front. Temperatures and GPU usage come from standard
-Windows counters; OmniDeck installs no kernel driver for them. Game FPS uses Intel's PresentMon,
-which reads Windows' own event tracing. PresentMon isn't included: to get game FPS, download
-`PresentMon.exe` from github.com/GameTechDev/PresentMon and put it in
-`%LOCALAPPDATA%\OmniDeck\tools`. Without it, the game FPS tile shows a dash.
+1. Download **`OmniDeck-Setup.exe`** from the [latest release](https://github.com/Pongki69/OmniDeck/releases/latest) and run it.
+2. Keep these options in Setup if you want them:
+   - **ViGEmBus**: needed for the phone's controls to appear as an Xbox controller. It's a third-party kernel driver whose project is [retired](https://docs.nefarius.at/projects/ViGEm/End-of-Life/). Streaming works without it, but controller input doesn't.
+   - **Game FPS readings**: adds your Windows account to the built-in *Performance Log Users* group, which PresentMon needs. It takes effect after you next sign in to Windows.
+   - **Secure Desktop Helper**: lets the phone see and answer UAC prompts and the lock screen. See [below](#uac-prompts-and-the-lock-screen).
+3. Setup adds a firewall rule for UDP port 9050, limited to private networks and your local subnet. Windows asks for administrator approval.
 
-**Startup and tray.** "Start OmniDeck when I sign in" writes `HKCU\...\CurrentVersion\Run\OmniDeck`,
-which the uninstaller removes. Closing the window can keep OmniDeck running in the notification area.
+### 2. Install on the phone
 
-**Diagnostics.** Export diagnostics saves recent logs, settings, PC and GPU details, stream details
-and the network profile and firewall rule in a zip. It contains local IP addresses but never the PIN
-or the PC's private key.
+Download **`OmniDeck.apk`** from the same release and install it. Android may ask you to allow installs from your browser.
 
-Settings, the library and cover art are stored in `%LOCALAPPDATA%\OmniDeck`. Developers can set
-`OMNIDECK_DATA_DIR` to use another folder.
+### 3. Connect and play
+
+1. Open OmniDeck on the PC. The **Stream** page shows the PC's address and PIN.
+2. On the phone, tap the PC in the list, or enter its address, then type the PIN.
+3. Pick resolution, frame rate and quality in the phone's **Settings**. For 120 FPS the PC monitor has to run at 120 Hz or more.
+
+### 4. Use it as a tracker (optional)
+
+In the PC app's **Settings**, turn on **Start with Windows**, **Start hidden in the tray** and **Keep running when closed**. OmniDeck then sits in the tray and records your playtime. While it's hidden, animations stop and memory goes back to Windows, so it uses close to 0% CPU.
+
+## Playtime stats and Google sign-in
+
+| Where | What you see |
+|---|---|
+| **PC → Library** | Each game's playtime, last played, and session history |
+| **PC → Stats** | Totals and charts across all your games |
+| **Phone → Account & stats** | **Today / Week / Month / Year / All** charts with per-game coloured bars. Tap a bar for that day's games, tap a game to see the days you played it, and use ‹ › to step back to earlier periods. |
+
+**Sign in** with Google on both apps: on the PC under *Settings → System → Google account*, on the phone under *Account & stats*. Use the same account on both.
+
+What goes to the cloud:
+- Game names, small icons, playtime, sessions and the PC's name.
+- Never your passwords, game paths, cover art, or anything about the stream.
+
+You can also **export and import** stats as a JSON file on either app, without an account. Setting up your own Firebase project is covered in [docs/CLOUD_SETUP.md](docs/CLOUD_SETUP.md).
 
 ## Phone controls
 
-Settings > **Edit control layout** moves, resizes and hides controls. The controller workspace maps
-inputs from the physical controller, while Game screen lets you resize the stream preview and place
-touch controls over the full screen. Connected Android gamepads send their standard Xbox controls,
-including Guide, through the same virtual controller.
+<details>
+<summary><b>Layout editor</b></summary>
 
-In the layout editor, choose Full, Compact or Left-handed, hide individual controls, and customize
-their text, shape, color, opacity or uploaded artwork. Under Actions, **Add controls to** defaults to
-**None · Main HUD**. Create a drawer folder when you want one, then choose it explicitly to move
-controls into it. Deleting a folder returns its controls to the main HUD.
+Settings → **Edit control layout** moves, resizes and hides every control. Start from Full, Compact or Left-handed, then change each button's text, shape, colour, opacity or artwork. Group controls into drawer folders if you like. The **Game screen** tab sizes the stream preview and places touch controls over it.
+</details>
 
-The right camera can use the on-screen right joystick or **Touch drag**. Touch drag hides that
-joystick and translates physical right-stick movement into relative camera motion; press physical
-R3 to pause or resume that camera input. During a stream, **Sens** also adjusts the displayed video
-size from 50% to 100% without changing the PC capture resolution.
+<details>
+<summary><b>Camera, sensitivity and gamepads</b></summary>
 
-Drag on any free area to move the camera. Tap **Sens** during a stream to set left/right and up/down
-sensitivity separately, up to 400%. Changes apply immediately and you can swipe to try them while
-the sliders are open. The same settings are in the app's Settings screen.
+- Drag on any free area to move the camera.
+- Tap **Sens** during a stream to set left/right and up/down sensitivity separately (up to 400%) and the video size (50–100%).
+- The right camera can be a joystick or **Touch drag**.
+- Bluetooth and USB gamepads, Guide button included, go to the PC through the same virtual Xbox controller.
+</details>
 
-With mouse and keyboard allowed, a **Pad** button switches the free area to a touchpad: drag moves
-the mouse, tap clicks, two-finger tap right-clicks. To type, click the field with the touchpad, then
-tap **Kbd**: the phone keyboard opens and each key goes to the PC as you type. Nothing typed is shown
-or saved on the phone.
+<details>
+<summary><b>Mouse and keyboard</b></summary>
 
-A PC key toolbar sits just above the phone keyboard:
+Allow mouse and keyboard on the PC first, under **Allow mouse and keyboard from phone** or with `--mouse`. Then:
 
-- **Ctrl, Alt, Shift, Win** are sticky: tap to use with the next key, tap again to cancel, long-press
-  to keep on until tapped. **Fn** swaps the key row for F1 to F12.
-- The key row has Esc, Tab, Home, End, Ins, Del, PgUp, PgDn, PrtScr, ScrLk, Pause, Menu and Enter.
-- **...** shows arrows and shortcuts (Ctrl+C, Ctrl+V, Ctrl+S, Ctrl+Z, Ctrl+A, Alt+Tab, Start).
-- The pin keeps the toolbar on screen with the phone keyboard closed; the touch controls move up so
-  it never covers them.
+- **Pad** turns the free area into a touchpad: drag to move, tap to click, two-finger tap to right-click.
+- **Kbd** opens the phone keyboard. Each key goes to the PC as you type; nothing is shown or saved on the phone.
+- The key toolbar has sticky **Ctrl / Alt / Shift / Win** (long-press to lock), **Fn** for F1–F12, Esc, Tab, Home/End, PgUp/PgDn, PrtScr, arrows, and shortcuts like Ctrl+C, Ctrl+V and Alt+Tab.
 
-The PC presses and releases the modifiers with each key in one go, so a key can never stay held
-down on the PC. Settings on the phone can keep modifiers on after a key, or turn off vibration.
-Older PC versions get Tab and Enter only, with a note to update the PC app.
+Modifiers are pressed and released with each key in one go, so a key can never stay stuck down on the PC.
+</details>
+
+## PC app
+
+| Page | What's on it |
+|---|---|
+| **Stream** | Address, PIN, live stream details, connection quality and **End stream** |
+| **Library** | Your games, filters, search, launch, per-game stream profiles, display and sound settings, trailers |
+| **Performance** | Game FPS and frame time, stream FPS, CPU/GPU usage, temperature and power, and the on-top overlay |
+| **Stats** | Playtime totals and charts |
+| **Settings** | Stream profile, display and sound while streaming, playtime rules, controller shortcuts, theme, startup and tray, Google account, export diagnostics |
+
+<details>
+<summary><b>Display and sound while streaming</b></summary>
+
+OmniDeck can switch the streamed monitor to another resolution or refresh rate, mute the PC or move its sound to another output, and stream a virtual display. Everything is put back when the stream ends, or on the next start if the PC crashed mid-stream. Changes are only made after the phone has paired.
+
+- Virtual displays need a driver you install yourself, such as Virtual Display Driver or Parsec VDD.
+- On some PCs muting also silences the stream. Use "Play on another device" with an output nobody listens to instead.
+- Moving the sound uses an undocumented Windows interface. If an update breaks it, OmniDeck logs that and leaves the sound alone.
+</details>
+
+<details>
+<summary><b>CPU temperature and power</b></summary>
+
+OmniDeck reads sensors only through what Windows exposes, without installing its own kernel driver, because anti-cheat systems block those drivers. Many PCs, especially AMD Ryzen desktops, don't report CPU temperature or power to Windows. To fill those in, run [HWiNFO](https://www.hwinfo.com) in Sensors-only mode with **Shared Memory Support** turned on, and OmniDeck reads its values. GPU temperature and power come from the AMD or NVIDIA driver.
+</details>
+
+<details>
+<summary><b>Controller shortcuts</b></summary>
+
+A controller on the PC, or the phone's virtual one, moves around OmniDeck. You can change these hold shortcuts in Settings:
+
+| Shortcut | Does |
+|---|---|
+| View + Menu | Back to the library |
+| View + RB | Toggle the overlay |
+| View + Menu + LB + RB (1.5 s) | End the stream |
+</details>
+
+<details>
+<summary><b>Command-line options</b></summary>
+
+Most settings are in the apps. These apply when the phone leaves them unset:
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--encoder auto\|nvenc\|amf` | `auto` | `auto` tests NVENC, then AMF |
+| `--codec h264\|hevc\|av1` | `h264` | Video codec |
+| `--bitrate <Mbps>` | `30` | Lower it if the picture breaks up on weak Wi-Fi |
+| `--fps <n>` | `60` | Capture rate |
+| `--max-height <px>` | `1080` | Larger desktops are scaled down to this |
+| `--output <n>` | `0` | Monitor index |
+| `--port <udp>` | `9050` | Streaming port |
+| `--pin <digits>` | random | Fixed PIN instead of a new one each launch |
+| `--no-pad`, `--no-audio` | off | Stream without the controller or sound |
+| `--mouse` | off | Allow mouse and keyboard from the phone at start |
+| `--tray` | off | Start hidden in the notification area |
+</details>
+
+Settings, the library, stats and cover art are stored in `%LOCALAPPDATA%\OmniDeck`. Logs are in its `logs` folder, and **Export diagnostics** zips them (never the PIN or keys).
+
+## Anti-cheat friendly
+
+OmniDeck **never opens, reads or injects into a game process**:
+
+- Playtime only checks which programs are running and which window is in front.
+- Game FPS comes from Intel's [PresentMon](https://github.com/GameTechDev/PresentMon), which reads Windows' own event tracing. It's included in the installer.
+- Input arrives as a normal Xbox controller, mouse and keyboard.
+
+This avoids the techniques anti-cheat looks for. Each game's rules are still up to its publisher, and no remote-play tool can promise that every game allows it.
 
 ## Security
 
-Pairing needs the PIN, one phone can connect at a time, and five wrong PINs lock that address
-out for 30 seconds. All traffic after the key exchange, including the PIN, controls, typed text,
-video and sound, is encrypted with AES-256-GCM using keys from a fresh P-256 exchange per
-connection.
-
-The PC keeps a permanent identity key in `%LOCALAPPDATA%\OmniDeck`, encrypted to your Windows
-account. The phone remembers it after the first successful pairing and refuses to connect if it
-changes, which blocks anyone impersonating the PC later. Do the first pairing on a network you
-trust, because nothing can verify the PC before then. If you reinstall Windows or lose that file,
-use Settings > **Forget saved PCs** on the phone. Never forward port 9050 to the internet.
+- **Pairing** needs the PIN, or the PC's access password. One phone connects at a time, and five wrong PINs lock that address out for 30 seconds.
+- **Encryption.** Everything after the key exchange is encrypted with **AES-256-GCM**, using keys from a fresh P-256 exchange per connection. That covers the PIN, controls, typed text, video and sound.
+- **PC identity.** The PC has a permanent identity key, encrypted to your Windows account. The phone remembers it after the first pairing and refuses to connect if it changes. Do the first pairing on a network you trust.
+- **Access password.** The password never leaves the phone; both sides derive the same key from it. It's stored with DPAPI on the PC and the Android Keystore on the phone, and never uploaded.
+- **Port 9050.** Never forward it to the internet. Use Tailscale for play away from home.
 
 ### UAC prompts and the lock screen
 
-Windows shows UAC prompts and the lock screen on a separate secure desktop that normal apps can't
-see or type on, so by default the phone's picture pauses until the prompt closes. The optional
-**Secure Desktop Helper** (Settings on the PC, or a checkbox in the installer) works the way other
-remote desktop tools do:
+Windows draws UAC prompts and the lock screen on a separate secure desktop that normal apps can't see, so the stream pauses there by default. The optional **Secure Desktop Helper** works like other remote-desktop tools:
 
-- A Windows service runs as LocalSystem from `%ProgramFiles%\OmniDeck Secure Desktop Helper` and keeps
-  one helper process running as SYSTEM in your Windows session.
-- Only while a secure desktop is showing, that process captures it (the same FFmpeg capture, sent to
-  OmniDeck on 127.0.0.1) and types the phone's mouse and keyboard input on it. The normal desktop is
-  always handled by OmniDeck itself.
-- It talks only to the OmniDeck copy an administrator approved: the program file and `OmniDeck.dll`
-  must match SHA-256 hashes stored in `HKLM\SOFTWARE\OmniDeck\SecureDesktopHelper`. After an update,
-  Settings asks you to approve the new version once. OmniDeck checks it is talking to the real helper
-  too.
-- Installing, approving and removing go through Windows' normal UAC prompt. Windows' UAC settings,
-  including "switch to the secure desktop when prompting", are never changed.
-- Its log is `%ProgramData%\OmniDeck\secure-desktop-helper.log`, and it's included in exported
-  diagnostics.
+- A Windows service (LocalSystem) keeps a helper in your session. It captures and types on the secure desktop only while one is showing.
+- It only talks to an OmniDeck copy an administrator approved, checked by SHA-256 hash. After an update, Settings asks you to approve the new version once.
+- It never changes Windows' UAC settings. Its log is `%ProgramData%\OmniDeck\secure-desktop-helper.log`.
 
-Limits: a program already running as you could tamper with the running OmniDeck and use the helper
-through it, and anything running as administrator can do far more anyway. Other remote desktop tools
-with a secure desktop service share this. Remove the helper in Settings if you don't need it.
+A program already running as you could misuse the helper through OmniDeck, and anything running as administrator can do far more anyway. Remove the helper in Settings if you don't need it.
 
 ## Updates
 
-Both apps check GitHub Releases when they open. The PC app shows an **Update to x.y.z** button
-beside the window controls, and the phone app offers the update in a dialog. Both also have a
-manual **Check for updates** button. Update both together, because their versions need to match.
-
-The PC app only installs a download signed with the release key. Android only installs an APK
-signed with the same key as the installed app.
-
-## Publishing a release
-
-The release workflow needs three repository secrets, under Settings > Secrets and variables >
-Actions: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD` and `UPDATE_SIGNING_KEY`.
-
-To publish, push a version tag. The workflow tests both apps, builds them and creates the release:
-
-```powershell
-git tag v1.0.1
-git push origin v1.0.1
-```
-
-Keep a backup of the signing keys outside this repository. Without the Android key, future APKs
-can't update installed apps, and without the update key, the PC app won't accept new versions.
+Both apps check GitHub Releases when they open and offer **Update to x.y.z**. Update both together, because their versions need to match. The PC only installs a download signed with the release key. Android only installs an APK signed with the same key as the one already installed.
 
 ## Development
 
-Toolchains live in `.tools/`, which is not checked in.
+| | Path | Stack |
+|---|---|---|
+| PC app | `HostServer/` | C#, .NET 8, WPF. Tests in `HostServer.Tests/` (xUnit) |
+| Phone app | `MobileClient/` | Kotlin, Jetpack Compose. Tests in `app/src/test` |
+| Installer | `Installer/OmniDeck.iss` | Inno Setup |
 
 ```powershell
-.tools\dotnet\dotnet test HostServer.Tests -c Release
-cd MobileClient; ..\.tools\gradle-8.9\bin\gradle testDebugUnitTest assembleDebug   # needs JAVA_HOME=.tools\jdk
+dotnet test HostServer.Tests -c Release
+cd MobileClient; $env:JAVA_HOME = "..\.tools\jdk"; ..\.tools\gradle-8.9\bin\gradle testDebugUnitTest assembleDebug
 ```
 
-Host: `HostServer/` (C#, .NET 8). Client: `MobileClient/` (Kotlin). The wire format is defined in
-`HostServer/Network/Protocol.cs` and `MobileClient/.../net/Protocol.kt`, and encryption in
-`HostServer/Network/SecureTransport.cs` and `MobileClient/.../net/Crypto.kt`. Both test suites assert
-the same golden bytes, so a layout or key-derivation mismatch fails a test.
+Toolchains for the phone app live in `.tools/`, which isn't checked in. The wire format is in `HostServer/Network/Protocol.cs` and `MobileClient/.../net/Protocol.kt`. Both test suites check the same golden bytes, so the two sides can't drift apart. Set `OMNIDECK_DATA_DIR` to run a development copy with its own data beside the installed one.
 
-Capture is FFmpeg's `ddagrab` (DXGI Desktop Duplication) feeding NVENC or AMF, with RTP over
-loopback so each frame's end is known immediately.
+<details>
+<summary><b>Publishing a release</b></summary>
+
+Pushing a version tag runs `.github/workflows/release.yml`. It tests both apps, builds them, adds FFmpeg and PresentMon, signs everything and publishes the release.
+
+```powershell
+git tag v1.2.3
+git push origin v1.2.3
+```
+
+Repository secrets (Settings → Secrets and variables → Actions):
+
+| Secret | For |
+|---|---|
+| `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD` | Signing the APK |
+| `UPDATE_SIGNING_KEY` | Signing the PC update download |
+| `CLOUD_PROJECT_ID`, `CLOUD_API_KEY`, `CLOUD_WEB_CLIENT_ID` | Google sign-in in the phone app ([setup](docs/CLOUD_SETUP.md)) |
+
+Back up the signing keys outside this repository. Without the Android key, new APKs can't update installed apps. Without the update key, the PC app won't accept new versions.
+</details>
+
+<details>
+<summary><b>Changing the app icon</b></summary>
+
+Save the artwork as `Branding/icon.png`, run `python Branding/apply_icon.py`, and rebuild.
+</details>
+
+## Third-party components
+
+[FFmpeg](https://ffmpeg.org) (GPL build), [PresentMon](https://github.com/GameTechDev/PresentMon) (MIT), [ViGEmBus](https://github.com/nefarius/ViGEmBus) (BSD-3-Clause) and [Microsoft Edge WebView2](https://developer.microsoft.com/microsoft-edge/webview2/). See [Installer/THIRD_PARTY_NOTICES.txt](Installer/THIRD_PARTY_NOTICES.txt).

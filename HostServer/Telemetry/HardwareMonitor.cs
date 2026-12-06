@@ -75,13 +75,13 @@ public sealed class HardwareMonitor : IDisposable
         return result;
     }
 
-    /// <summary>The warmest ACPI thermal zone. Many desktop boards report a fixed or missing value here.</summary>
+    /// <summary>The warmest ACPI thermal zone, else HWiNFO's reading. Many desktop boards report a fixed or missing zone.</summary>
     private double? CpuTemperature()
     {
-        if (_thermal?.Read() is not { Count: > 0 } zones) return null;
+        if (_thermal?.Read() is not { Count: > 0 } zones) return _power.CpuTemperatureC();
         double kelvin = zones.Max(z => z.Value);
         double celsius = kelvin - 273.15;
-        return celsius is > 5 and < 125 ? Math.Round(celsius, 1) : null;
+        return celsius is > 5 and < 125 ? Math.Round(celsius, 1) : _power.CpuTemperatureC();
     }
 
     private static readonly Regex EngineNameRegex = new(@"luid_0x(?<hi>[0-9A-Fa-f]+)_0x(?<lo>[0-9A-Fa-f]+).*engtype_(?<type>.+)$", RegexOptions.Compiled);

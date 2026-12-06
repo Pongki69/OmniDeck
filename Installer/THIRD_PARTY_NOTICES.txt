@@ -8,6 +8,13 @@ is GPL-licensed. FFmpeg source and licensing information are available at:
 https://github.com/BtbN/FFmpeg-Builds
 https://ffmpeg.org/legal.html
 
+PresentMon
+----------
+Game FPS and frame-time readings use PresentMon 2.6.1 by Intel Corporation
+(GameTechDev), licensed under the MIT License. Upstream project and license:
+https://github.com/GameTechDev/PresentMon
+https://github.com/GameTechDev/PresentMon/blob/main/LICENSE.txt
+
 ViGEmBus
 --------
 The optional virtual gamepad driver is ViGEmBus 1.22.0 by Nefarius Software

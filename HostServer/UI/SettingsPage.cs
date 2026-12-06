@@ -390,7 +390,7 @@ public sealed class SettingsPage : UserControl
             Item("Game FPS", o => o.Fps, (o, v) => o.Fps = v, "Needs PresentMon (see the Performance page)"),
             Item("Frametime", o => o.FrameTime, (o, v) => o.FrameTime = v, "Average time per frame, in milliseconds"),
             Item("CPU usage", o => o.CpuUsage, (o, v) => o.CpuUsage = v),
-            Item("CPU temperature", o => o.CpuTemperature, (o, v) => o.CpuTemperature = v),
+            Item("CPU temperature", o => o.CpuTemperature, (o, v) => o.CpuTemperature = v, "If it stays blank (most AMD Ryzen desktops): run HWiNFO with Shared Memory Support on"),
             Item("CPU power", o => o.CpuPower, (o, v) => o.CpuPower = v, "Intel: built in. AMD Ryzen: run HWiNFO with Shared Memory Support on"),
             Item("GPU usage", o => o.GpuUsage, (o, v) => o.GpuUsage = v),
             Item("GPU temperature", o => o.GpuTemperature, (o, v) => o.GpuTemperature = v),

@@ -33,6 +33,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "vigembus"; Description: "Install ViGEmBus (retired third-party kernel driver; required for virtual Xbox controller input)"; GroupDescription: "Controller support:"; Flags: checkedonce; Check: not IsViGEmInstalled
+Name: "gamefps"; Description: "Allow game FPS and frame-time readings (adds your Windows account to the built-in ""Performance Log Users"" group, which PresentMon needs; asks for administrator approval; takes effect after you next sign in)"; GroupDescription: "Performance readings:"; Flags: checkedonce
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"; Flags: unchecked
 Name: "securedesktop"; Description: "Install the Secure Desktop Helper (a Windows service that lets your phone show and answer UAC prompts and the lock screen; asks for administrator approval; Windows' UAC settings stay unchanged)"; GroupDescription: "Security prompts:"; Flags: unchecked
 
@@ -51,6 +52,8 @@ Name: "{autodesktop}\OmniDeck"; Filename: "{app}\OmniDeck.exe"; Tasks: desktopic
 Filename: "{tmp}\MicrosoftEdgeWebview2Setup.exe"; Parameters: "/silent /install"; StatusMsg: "Installing Microsoft Edge WebView2 (for game trailers)..."; Flags: waituntilterminated; Check: not IsWebView2Installed
 Filename: "{tmp}\ViGEmBus_1.22.0_x64_x86_arm64.exe"; Description: "Install ViGEmBus virtual controller driver (retired third-party kernel driver)"; Tasks: vigembus; Flags: postinstall waituntilterminated skipifsilent runasoriginaluser
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -Command ""Get-NetFirewallRule -DisplayName 'OmniDeck Game Stream (UDP 9050)' -ErrorAction SilentlyContinue | Remove-NetFirewallRule; New-NetFirewallRule -DisplayName 'OmniDeck Game Stream (UDP 9050)' -Direction Inbound -Protocol UDP -LocalPort 9050 -Action Allow -Profile Private -RemoteAddress LocalSubnet"""; Verb: "runas"; Flags: shellexec waituntilterminated
+; S-1-5-32-559 is Performance Log Users on every Windows language. "Already a member" is not an error worth showing.
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -Command ""try {{ Add-LocalGroupMember -SID 'S-1-5-32-559' -Member '{username}' -ErrorAction Stop }} catch {{ }}"""; StatusMsg: "Allowing game FPS readings..."; Tasks: gamefps; Verb: "runas"; Flags: shellexec waituntilterminated runhidden
 Filename: "{app}\OmniDeck.exe"; Parameters: "--install-secure-desktop-helper"; StatusMsg: "Installing the Secure Desktop Helper..."; Tasks: securedesktop; Verb: "runas"; Flags: shellexec waituntilterminated
 Filename: "{app}\OmniDeck.exe"; Description: "Launch OmniDeck"; Flags: postinstall nowait skipifsilent runasoriginaluser
 

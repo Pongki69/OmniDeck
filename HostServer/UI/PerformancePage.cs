@@ -60,7 +60,7 @@ public sealed class PerformancePage : UserControl
         Tile(_tiles, _hardware, "GPU", max: 100);
 
         _presentMonTip = Forms.Callout("",
-            "Game FPS and frame time need PresentMon, which isn't included. On github.com/GameTechDev/PresentMon/releases, download the program file " +
+            "Game FPS and frame time need PresentMon, which the installer includes but this copy couldn't find. Reinstall OmniDeck, or on github.com/GameTechDev/PresentMon/releases, download the program file " +
             "(PresentMon-<version>-x64.exe, under Assets), not the \"Source code\" zip, and put it in " + ToolsFolder + ". OmniDeck picks it up straight away.",
             Tone.Warning,
             Forms.Button("Open tools folder", OpenToolsFolder, glyph: ""),

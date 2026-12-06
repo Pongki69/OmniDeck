@@ -64,6 +64,13 @@ jobs:
           Expand-Archive ffmpeg.zip ffmpeg-unpacked
           Copy-Item (Get-ChildItem ffmpeg-unpacked -Recurse -Filter ffmpeg.exe | Select-Object -First 1).FullName dist/OmniDeck/ffmpeg.exe
 
+      - name: Add PresentMon
+        # Intel's open-source frame-time reader (MIT), pinned by checksum. OmniDeck finds it beside OmniDeck.exe.
+        run: |
+          $path = 'dist/OmniDeck/PresentMon-2.6.1-x64.exe'
+          Invoke-WebRequest -Uri 'https://github.com/GameTechDev/PresentMon/releases/download/v2.6.1/PresentMon-2.6.1-x64.exe' -OutFile $path
+          if ((Get-FileHash $path -Algorithm SHA256).Hash -ne '809C339627136CB618B1C702A330045614D90BED42A9A4C74F0D817D8142845A') { throw "PresentMon checksum mismatch" }
+
       - name: Package and sign Windows app
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}

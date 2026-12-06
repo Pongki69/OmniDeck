@@ -29,6 +29,16 @@ public sealed class PowerSensors : IDisposable
         return _hwinfo.Read("CPU Package Power") ?? _hwinfo.Read("CPU PPT");
     }
 
+    /// <summary>
+    /// CPU temperature from HWiNFO, for PCs where Windows has none (most AMD Ryzen desktops). Tctl/Tdie is the
+    /// Ryzen reading fan curves use; CPU Package is Intel's.
+    /// </summary>
+    public double? CpuTemperatureC()
+    {
+        var t = _hwinfo.Read("CPU (Tctl/Tdie)", HwInfoReader.TemperatureType) ?? _hwinfo.Read("CPU Package", HwInfoReader.TemperatureType);
+        return t is > 5 and < 125 ? t : null;
+    }
+
     /// <summary>The card's power, by adapter name (as DXGI reports it) and vendor.</summary>
     public double? GpuWatts(string adapterName, string vendor) => vendor switch
     {
@@ -216,12 +226,12 @@ internal sealed class HwInfoReader : IDisposable
     private const string MapName = @"Global\HWiNFO_SENS_SM2";
     private const uint Signature = 0x53695748; // "HWiS"
     private const int LabelOffset = 12, LabelSize = 128, UnitOffset = 12 + 128 + 128, ValueOffset = 12 + 128 + 128 + 16;
-    private const uint PowerType = 5;
+    public const uint TemperatureType = 1, PowerType = 5;
 
     private DateTime _nextTry;
 
-    /// <summary>The current value of the first power reading whose original label is <paramref name="label"/>.</summary>
-    public double? Read(string label)
+    /// <summary>The current value of the first reading of <paramref name="type"/> (power unless told otherwise) whose original label is <paramref name="label"/>.</summary>
+    public double? Read(string label, uint type = PowerType)
     {
         if (DateTime.UtcNow < _nextTry) return null;
         try
@@ -235,7 +245,7 @@ internal sealed class HwInfoReader : IDisposable
             for (uint i = 0; i < Math.Min(readings, 4096u); i++)
             {
                 long at = readingOffset + i * (long)readingSize;
-                if (view.ReadUInt32(at) != PowerType) continue;
+                if (view.ReadUInt32(at) != type) continue;
                 view.ReadArray(at + LabelOffset, bytes, 0, LabelSize);
                 int end = Array.IndexOf(bytes, (byte)0);
                 if (!string.Equals(Encoding.ASCII.GetString(bytes, 0, end < 0 ? LabelSize : end).Trim(), label, StringComparison.OrdinalIgnoreCase)) continue;
