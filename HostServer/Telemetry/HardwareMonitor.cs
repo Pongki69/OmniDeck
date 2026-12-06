@@ -5,9 +5,9 @@ using RemoteGameStreamer.Host.Platform;
 
 namespace RemoteGameStreamer.Host.Telemetry;
 
-public sealed record GpuReading(string Name, string Vendor, double? UsagePercent, double? TemperatureC);
+public sealed record GpuReading(string Name, string Vendor, double? UsagePercent, double? TemperatureC, double? PowerW = null);
 
-public sealed record HardwareReading(double? CpuUsagePercent, double? CpuTemperatureC, IReadOnlyList<GpuReading> Gpus)
+public sealed record HardwareReading(double? CpuUsagePercent, double? CpuTemperatureC, IReadOnlyList<GpuReading> Gpus, double? CpuPowerW = null)
 {
     public static readonly HardwareReading Empty = new(null, null, Array.Empty<GpuReading>());
 }
@@ -24,6 +24,7 @@ public sealed class HardwareMonitor : IDisposable
     private readonly Pdh? _thermal = Pdh.TryOpen(@"\Thermal Zone Information(*)\Temperature");
     private readonly IReadOnlyList<GpuAdapter> _adapters = Dxgi.Adapters();
     private readonly KernelGpu _kernel = new();
+    private readonly PowerSensors _power = new();
     private long _idle, _kernelTime, _user;
 
     public HardwareMonitor()
@@ -48,10 +49,11 @@ public sealed class HardwareMonitor : IDisposable
             .Where(a => a.VendorId != 0x1414) // Microsoft Basic Render Driver
             .Select(a => new GpuReading(a.Name, a.Vendor,
                 usageByLuid.TryGetValue(a.Luid, out var u) ? u : null,
-                temps.TryGetValue(a.Luid, out var t) ? t : null))
+                temps.TryGetValue(a.Luid, out var t) ? t : null,
+                _power.GpuWatts(a.Name, a.Vendor)))
             .ToArray();
 
-        return new HardwareReading(cpu, CpuTemperature(), gpus);
+        return new HardwareReading(cpu, CpuTemperature(), gpus, _power.CpuWatts());
     }
 
     /// <summary>Like Task Manager: the busiest engine type (3D, video encode, copy…) of each adapter.</summary>
@@ -90,6 +92,7 @@ public sealed class HardwareMonitor : IDisposable
         _gpuEngines?.Dispose();
         _thermal?.Dispose();
         _kernel.Dispose();
+        _power.Dispose();
     }
 
     [DllImport("kernel32.dll")]

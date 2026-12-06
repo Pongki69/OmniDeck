@@ -8,28 +8,47 @@ import java.net.SocketTimeoutException
 import java.security.GeneralSecurityException
 import java.security.interfaces.ECPublicKey
 
-class SessionException(message: String) : Exception(message)
+open class SessionException(message: String) : Exception(message)
+
+/** The PC refused the PIN or password. */
+class WrongSecretException(message: String) : SessionException(message)
+
+/** The PC still has a phone connected (for example the stream being replaced on a reconnect). */
+class BusyException(message: String) : SessionException(message)
 
 /** Owns the three UDP sockets and performs the encrypted PIN handshake. */
-class SessionClient(private val hostAddress: String, port: Int = 9050) {
+/** [keyName] is what the PC's security key is remembered under: its ID when known, otherwise its address. */
+class SessionClient(private val hostAddress: String, port: Int = 9050, private val keyName: String = hostAddress) {
     val host: InetAddress = InetAddress.getByName(hostAddress)
-    val control = DatagramSocket().apply { connect(host, port) }
+    // Large receive buffer: in single-socket mode the whole video stream arrives here.
+    val control = DatagramSocket().apply { receiveBufferSize = 4 * 1024 * 1024; connect(host, port) }
     val video = DatagramSocket().apply { receiveBufferSize = 4 * 1024 * 1024 }
     val audio = DatagramSocket()
 
     lateinit var keys: SessionKeys
         private set
 
+    /** The PC agreed to send everything on [control] (single-socket mode), set by [connect]. */
+    var singleSocket = false
+        private set
+    private var shared: SharedSocket? = null
+
+    /** Where video, audio and control replies are read from, whichever way the PC sends them. Valid after [connect]. */
+    val videoIn: PacketChannel get() = shared?.video ?: SocketChannel(video)
+    val audioIn: PacketChannel get() = shared?.audio ?: SocketChannel(audio)
+    val controlIn: PacketChannel get() = shared?.control ?: SocketChannel(control)
+
     private val buffer = ByteArray(256)
     private val reply = DatagramPacket(buffer, buffer.size)
 
     /** Blocks until the host answers. Throws [SessionException] with a user-readable reason. */
-    fun connect(pin: Int, request: Protocol.StreamRequest, settings: AppSettings): Protocol.Welcome {
+    /** [passwordKey]: sign in with the PC's access password ([AccessKey]) instead of [pin]. */
+    fun connect(pin: Int, request: Protocol.StreamRequest, settings: AppSettings, passwordKey: ByteArray? = null): Protocol.Welcome {
         control.soTimeout = 500
 
         val hostPublic = exchange(Protocol.buildKeyRequest()) { Protocol.parseKeyReply(buffer, it) } ?: throw noAnswer()
         val fingerprint = hostPublic.joinToString("") { "%02X".format(it) }
-        val saved = settings.hostKey(hostAddress)
+        val saved = settings.hostKey(keyName)
         if (saved != null && saved != fingerprint) {
             throw SessionException("This PC's security key has changed. If you reinstalled OmniDeck, use Settings > Forget saved PCs. If not, someone may be intercepting the connection.")
         }
@@ -42,8 +61,9 @@ class SessionClient(private val hostAddress: String, port: Int = 9050) {
             val clientPublic = Crypto.encodePublic(pair.public)
             val secret = Crypto.sharedSecret(pair.private, Crypto.decodePublic(hostPublic, params))
             sessionKeys = SessionKeys(secret, clientPublic, hostPublic)
-            val hello = Protocol.buildHello(pin, video.localPort, if (request.sound) audio.localPort else 0, request)
-            secureHello = Protocol.buildSecureHello(clientPublic, sessionKeys.helloKey, hello)
+            val hello = Protocol.buildHello(if (passwordKey != null) Protocol.PASSWORD_PIN else pin,
+                video.localPort, if (request.sound) audio.localPort else 0, request)
+            secureHello = Protocol.buildSecureHello(clientPublic, sessionKeys.helloKey, hello, passwordKey)
         } catch (_: GeneralSecurityException) {
             throw SessionException("The PC sent an invalid security key.")
         }
@@ -56,13 +76,15 @@ class SessionClient(private val hostAddress: String, port: Int = 9050) {
 
         when (welcome.status) {
             Protocol.STATUS_OK -> {
-                settings.rememberHostKey(hostAddress, fingerprint) // only a PC holding the private key gets this far
+                settings.rememberHostKey(keyName, fingerprint) // only a PC holding the private key gets this far
                 keys = sessionKeys
+                singleSocket = request.singleSocket && welcome.singleSocket
+                if (singleSocket) shared = SharedSocket(control)
                 return welcome
             }
-            Protocol.STATUS_BAD_PIN -> throw SessionException("Wrong PIN")
-            Protocol.STATUS_BUSY -> throw SessionException("Another phone is already connected")
-            Protocol.STATUS_LOCKED -> throw SessionException("Too many wrong PINs. Wait 30 seconds.")
+            Protocol.STATUS_BAD_PIN -> throw WrongSecretException(if (passwordKey != null) "Wrong password" else "Wrong PIN")
+            Protocol.STATUS_BUSY -> throw BusyException("Another phone is already connected")
+            Protocol.STATUS_LOCKED -> throw SessionException("Too many wrong tries. Wait 30 seconds.")
             else -> throw SessionException("Host refused the connection")
         }
     }

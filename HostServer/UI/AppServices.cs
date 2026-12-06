@@ -16,7 +16,15 @@ public sealed class AppServices : IDisposable
         Telemetry = new TelemetryService(engine, Tracker);
 
         engine.Policy = CurrentPolicy;
+        if (Settings.Current.DeviceId == 0)
+        {
+            Settings.Current.DeviceId = Network.PcAccess.NewDeviceId();
+            Settings.Save();
+        }
+        engine.Access = CurrentAccess;
+        UpgradeSecrets();
         Tracker.GameRunningChanged += OnGameRunningChanged;
+        Cloud = new Cloud.CloudSync(Library, () => Settings.Current.DeviceId);
     }
 
     public HostEngine Engine { get; }
@@ -24,6 +32,8 @@ public sealed class AppServices : IDisposable
     public GameLibrary Library { get; }
     public PlaytimeTracker Tracker { get; }
     public TelemetryService Telemetry { get; }
+    /// <summary>Google sign-in, Firestore stats and the Drive backup. Off (but harmless) without cloud-config.json.</summary>
+    public Cloud.CloudSync Cloud { get; }
 
     /// <summary>The active game's settings over the global ones. Read by the engine for each new stream.</summary>
     public SessionPolicy CurrentPolicy()
@@ -32,10 +42,35 @@ public sealed class AppServices : IDisposable
         var game = Tracker.ActiveGame;
         bool gameHasOwn = game != null && (!game.Profile.IsEmpty || game.Automation != null);
         return new SessionPolicy(
-            game != null ? game.Profile.Over(s.DefaultProfile) : s.DefaultProfile.Clone(),
+            // The phone's own settings decide the stream; only a game's own profile (set on purpose for that game) overrides them.
+            game != null ? game.Profile.Clone() : new StreamProfile(),
             (game?.Automation ?? s.Automation).Clone(),
             s.StreamDisplay,
             gameHasOwn ? game!.Name : null);
+    }
+
+    /// <summary>What a phone may learn about this PC, and its password key. Read for each lookup and connection.</summary>
+    public Network.AccessInfo CurrentAccess()
+    {
+        var s = Settings.Current;
+        return new Network.AccessInfo(s.DeviceId, Environment.MachineName, SecretVault.Unprotect(s.AccessPasswordKey));
+    }
+
+    /// <summary>Re-saves a password key written by an older version in plain form, encrypted with DPAPI.</summary>
+    private void UpgradeSecrets()
+    {
+        var s = Settings.Current;
+        if (!SecretVault.NeedsUpgrade(s.AccessPasswordKey)) return;
+        if (SecretVault.Upgrade(s.AccessPasswordKey!) is { } upgraded)
+        {
+            s.AccessPasswordKey = upgraded;
+            Settings.Save();
+            AppLog.Info("The access password is now stored encrypted for this Windows user.");
+        }
+        else
+        {
+            AppLog.Warn("Couldn't encrypt the stored access password, so it was left as it was. Set it again in Settings › Network to retry.");
+        }
     }
 
     private void OnGameRunningChanged(GameEntry game, bool running)
@@ -50,6 +85,7 @@ public sealed class AppServices : IDisposable
 
     public void Dispose()
     {
+        Cloud.Dispose();
         Telemetry.Dispose();
         Tracker.Dispose();
     }

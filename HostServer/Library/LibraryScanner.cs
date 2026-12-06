@@ -178,6 +178,7 @@ public static partial class LibraryScanner
         return candidates
             .OrderByDescending(f => Simplify(Path.GetFileNameWithoutExtension(f.Name)) == folderName)
             .ThenByDescending(f => folderName.Contains(Simplify(Path.GetFileNameWithoutExtension(f.Name))))
+            .ThenBy(f => LooksLikeLauncher(f.Name)) // the game itself, not the launcher next to it
             .ThenByDescending(f => f.Length)
             .Select(f => f.FullName)
             .FirstOrDefault();
@@ -193,6 +194,32 @@ public static partial class LibraryScanner
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
+    }
+
+    /// <summary>A program whose name says it launches something (Launcher.exe, GameLaunch.exe).</summary>
+    public static bool LooksLikeLauncher(string fileName) =>
+        Path.GetFileNameWithoutExtension(fileName).Contains("launch", StringComparison.OrdinalIgnoreCase) && !NotAGame.IsMatch(fileName);
+
+    /// <summary>
+    /// Launcher programs near a game's program: in its folder and up to three folders above it (games often
+    /// keep the real program in bin\x64 under the launcher). Nearest first. Drive roots are never searched.
+    /// </summary>
+    public static List<string> FindLaunchers(string exePath)
+    {
+        var found = new List<string>();
+        var dir = new FileInfo(exePath).Directory;
+        for (int level = 0; level < 4 && dir?.Parent != null; level++, dir = dir.Parent)
+        {
+            try
+            {
+                found.AddRange(dir.EnumerateFiles("*.exe")
+                    .Where(f => LooksLikeLauncher(f.Name) && !string.Equals(f.FullName, exePath, StringComparison.OrdinalIgnoreCase))
+                    .OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase)
+                    .Select(f => f.FullName));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException) { }
+        }
+        return found;
     }
 
     public static GameEntry FromExe(string exe, GameSource source = GameSource.Manual)

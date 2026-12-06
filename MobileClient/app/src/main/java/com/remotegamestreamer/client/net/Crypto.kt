@@ -85,7 +85,11 @@ object Crypto {
  * One key in one direction. Packets are 'O' 'D' 0x20 version | counter u64 | ciphertext | 16-byte tag.
  * [seal] may be called from several threads. [open] belongs to one receiving thread at a time.
  */
-class StreamCipher(key: ByteArray) {
+/**
+ * [laneType] is the other header type this key's packets may carry: in single-socket mode the PC marks video
+ * TYPE_SEALED_VIDEO and audio TYPE_SEALED_AUDIO, so they can share one socket. The type is authenticated.
+ */
+class StreamCipher(key: ByteArray, private val laneType: Byte = Protocol.TYPE_SEALED) {
     private val keySpec = SecretKeySpec(key, "AES")
     private val sealCipher = Cipher.getInstance(TRANSFORMATION)
     private val openCipher = Cipher.getInstance(TRANSFORMATION)
@@ -107,7 +111,7 @@ class StreamCipher(key: ByteArray) {
 
     /** Decrypts into [out] and returns the length, or -1 if the packet is malformed or was tampered with. */
     fun open(d: ByteArray, length: Int, out: ByteArray): Int {
-        if (length < OVERHEAD || !Protocol.hasHeader(d, length, Protocol.TYPE_SEALED)) return -1
+        if (length < OVERHEAD || !(Protocol.hasHeader(d, length, Protocol.TYPE_SEALED) || Protocol.hasHeader(d, length, laneType))) return -1
 
         val nonce = ByteArray(NONCE_SIZE)
         d.copyInto(nonce, 4, 4, Protocol.SEALED_HEADER_SIZE)
@@ -138,6 +142,6 @@ class SessionKeys(sharedSecret: ByteArray, clientPublic: ByteArray, hostPublic: 
     val helloKey = derive(sharedSecret, "hello")
     val clientToHost = StreamCipher(derive(sharedSecret, "c2s"))
     val control = StreamCipher(derive(sharedSecret, "control"))
-    val video = StreamCipher(derive(sharedSecret, "video"))
-    val audio = StreamCipher(derive(sharedSecret, "audio"))
+    val video = StreamCipher(derive(sharedSecret, "video"), Protocol.TYPE_SEALED_VIDEO)
+    val audio = StreamCipher(derive(sharedSecret, "audio"), Protocol.TYPE_SEALED_AUDIO)
 }

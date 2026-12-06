@@ -57,6 +57,7 @@ public sealed class HostEngine : IDisposable
 
     // Worked out while negotiating; acted on only once the phone's PIN has been accepted.
     private (StreamTarget Plan, SessionPolicy Policy, IReadOnlyList<string> Notes)? _pendingPlan;
+    private Protocol.Hello? _pendingHello;
     private SessionInfo? _automationSession;
     private string _profileSource = "Phone settings";
     private string? _encoderName;
@@ -65,6 +66,9 @@ public sealed class HostEngine : IDisposable
 
     /// <summary>Supplies the profile and automation for each new stream. Null streams with the phone's settings.</summary>
     public Func<SessionPolicy>? Policy { get; set; }
+
+    /// <summary>This PC's ID, name and access password, for phones that look it up or sign in with the password.</summary>
+    public Func<AccessInfo?>? Access { get; set; }
 
     /// <summary>Display and sound changes made while streaming.</summary>
     public SessionAutomation Automation { get; } = new();
@@ -80,6 +84,24 @@ public sealed class HostEngine : IDisposable
 
     /// <summary>Raised (on the caller's thread) when <see cref="RemoteInputAllowed"/> changes.</summary>
     public event Action<bool>? RemoteInputChanged;
+
+    /// <summary>A phone connected and said which button confirms (true = B). Raised on a network thread.</summary>
+    public event Action<bool>? PhoneConfirmChoice;
+
+    /// <summary>A phone connected: what its own settings asked for, before any PC profile. Raised on a network thread.</summary>
+    public event Action<Protocol.Hello>? PhoneRequested;
+
+    /// <summary>The phone's performance overlay and playback settings, which the PC copies. Network thread; may repeat.</summary>
+    public event Action<bool, bool>? PhoneOptions;
+
+    /// <summary>The phone's theme colour changed there, so the PC adopts it (index into the shared list). Network thread.</summary>
+    public event Action<byte>? PhoneTheme;
+
+    /// <summary>The PC's theme colour (index into the shared list), sent to phones whose own colour didn't change.</summary>
+    public Func<byte>? PcTheme { get; set; }
+
+    /// <summary>How many theme colours both apps know (Mint, Sky, Violet, Rose, Coral, Gold, Lime).</summary>
+    public const int ThemeCount = 7;
 
     /// <summary>Whether the phone may use the PC's mouse and keyboard. Turning on takes effect at the next connection.</summary>
     public bool RemoteInputAllowed
@@ -179,10 +201,21 @@ public sealed class HostEngine : IDisposable
                 hello =>
                 {
                     if (hello.AudioPort != 0) _audio?.EnsureStarted(); // retries if there was no device before
+                    _pendingHello = hello; // acted on only once the session starts, so a wrong PIN changes nothing
                     return NegotiateWithPolicy(hello, defaults with { MouseEnabled = _remoteInput && pad != null });
                 });
             var pipeline = new StreamPipeline(ffmpeg, probe.Encoder, _options.Output, _audio);
 
+            sessions.PrefsHandler = prefs =>
+            {
+                if (prefs.Overlay is bool overlay && prefs.SmoothPlayback is bool smooth) PhoneOptions?.Invoke(overlay, smooth);
+                if (prefs.ThemeChanged && prefs.Theme < ThemeCount)
+                {
+                    PhoneTheme?.Invoke(prefs.Theme);
+                    return prefs.Theme;
+                }
+                return (byte)(PcTheme?.Invoke() ?? 0);
+            };
             sessions.SessionStarted += OnSessionStarted;
             sessions.SessionEnded += OnSessionEnded;
             _sessions = sessions;
@@ -198,6 +231,7 @@ public sealed class HostEngine : IDisposable
                 Fail($"Port {_options.Port} is already in use. Close any other copy of the host, then press Start server.");
                 return;
             }
+            _server.Transport.Access = () => Access?.Invoke();
             _server.StartListening();
 
             _lastFrames = _lastBytes = 0;
@@ -245,7 +279,10 @@ public sealed class HostEngine : IDisposable
 
         var p = StreamNegotiator.Negotiate(resolved.Hello, defaults with { DesktopWidth = plan.Width, DesktopHeight = plan.Height, DisplayHz = hz });
         _pendingPlan = (plan, policy, resolved.Notes);
-        return p with { PlaybackHint = resolved.PlaybackHint, OutputIndex = plan.OutputIndex, ExtendedKeys = hello.SendsExtendedKeys };
+        return p with { PlaybackHint = resolved.PlaybackHint, OutputIndex = plan.OutputIndex, ExtendedKeys = hello.SendsExtendedKeys,
+            // Tell the phone which button confirms now: its own choice if it just sent one, otherwise the PC's.
+            // Only phones that read the flags bit by bit get it (old ones test the byte for == 1).
+            ConfirmWithB = hello.AcceptsPlaybackHint ? hello.ConfirmWithB ?? Input.ConfirmButtons.Swapped : null };
     }
 
     /// <summary>Ends the stream from the PC. The phone sees the video stop and closes the stream.</summary>
@@ -258,6 +295,13 @@ public sealed class HostEngine : IDisposable
 
     private void OnSessionStarted(SessionInfo s)
     {
+        if (_pendingHello is { } hello)
+        {
+            _pendingHello = null;
+            if (hello.ConfirmWithB is bool withB) PhoneConfirmChoice?.Invoke(withB);
+            PhoneRequested?.Invoke(hello);
+        }
+
         if (_pendingPlan is { } pending)
         {
             _pendingPlan = null;
@@ -300,7 +344,7 @@ public sealed class HostEngine : IDisposable
         }
 
         _lastFrames = _lastBytes = 0;
-        if (_server?.Transport.HandshakeKeys is { } keys) _pipeline?.Start(s, keys);
+        if (_server?.Transport.HandshakeKeys is { } keys) _pipeline?.Start(s, keys, _server?.Socket);
         lock (_gate) Publish(Status with { State = HostState.Streaming, Session = s });
     }
 

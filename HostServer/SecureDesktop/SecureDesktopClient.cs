@@ -79,8 +79,15 @@ public sealed class SecureDesktopClient : IDisposable
     /// </summary>
     public bool TryInject(IReadOnlyList<InjectedInput> events)
     {
-        if (!_connected || !_secure || events.Count == 0) return false;
-        if (events.Any(e => !e.IsValid)) return true; // swallowed: never fall back to typing it on the wrong desktop
+        if (!_connected || events.Count == 0) return false;
+        if (_secure)
+        {
+            if (events.Any(e => !e.IsValid)) return true; // swallowed: never fall back to typing it on the wrong desktop
+            return Send(new HelperMessage { Type = HelperMessage.Input, Events = events.ToArray() });
+        }
+        // A window running as administrator (Task Manager, Registry Editor…) ignores input from a normal app.
+        // The helper's agent may send it there; it checks the window again itself.
+        if (!InputRoute.TargetIsElevated() || events.Any(e => !e.IsValid)) return false;
         return Send(new HelperMessage { Type = HelperMessage.Input, Events = events.ToArray() });
     }
 

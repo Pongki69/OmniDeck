@@ -1,4 +1,4 @@
-using System.Runtime.InteropServices;
+﻿using System.Runtime.InteropServices;
 using System.Windows;
 using RemoteGameStreamer.Host.Automation;
 using RemoteGameStreamer.Host.SecureDesktop;
@@ -8,7 +8,10 @@ namespace RemoteGameStreamer.Host;
 
 public partial class App : Application
 {
-    private const string ShowSignalName = "OmniDeckHost.Show";
+    // A developer copy with its own data folder (OMNIDECK_DATA_DIR) runs beside the installed one, so it gets its own names.
+    private static readonly string InstanceName = Environment.GetEnvironmentVariable("OMNIDECK_DATA_DIR") is { Length: > 0 } dir
+        ? "OmniDeckHost." + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(System.IO.Path.GetFullPath(dir).ToUpperInvariant())))[..16] : "OmniDeckHost";
+    private static readonly string ShowSignalName = InstanceName + ".Show";
 
     private Mutex? _singleInstance;
     private EventWaitHandle? _showSignal;
@@ -57,7 +60,7 @@ public partial class App : Application
         }
 
         // Two copies would fight over the port and the virtual controller. A second launch shows the first one instead.
-        _singleInstance = new Mutex(true, "OmniDeckHost", out bool isFirst);
+        _singleInstance = new Mutex(true, InstanceName, out bool isFirst);
         if (!isFirst)
         {
             if (EventWaitHandle.TryOpenExisting(ShowSignalName, out var signal))
@@ -76,12 +79,16 @@ public partial class App : Application
         timeBeginPeriod(1); // 1 ms sleep granularity for packet pacing
 
         // Watches for UAC prompts and the lock screen, and talks to the helper if it's installed.
-        SecureDesktopClient.Start();
+        // A developer copy beside the installed one leaves the helper to the installed one: it takes one caller at a time.
+        if (InstanceName == "OmniDeckHost") SecureDesktopClient.Start();
 
         // Undo display or sound changes left by a stream that ended in a crash or power cut.
         SessionAutomation.RecoverAfterCrash();
 
         var services = new AppServices(new HostEngine(options));
+        // The accent colour, before any window or style loads, so everything picks up the same one.
+        Theme.Apply(Resources, services.Settings.Current.ThemeColor);
+        _args = e.Args;
         var window = new MainWindow(services);
         MainWindow = window;
         if (!options.Tray) window.Show();
@@ -106,10 +113,33 @@ public partial class App : Application
         _ => null,
     };
 
+    private string[] _args = Array.Empty<string>();
+
+    /// <summary>Set before quitting to start OmniDeck again once this copy has fully closed (used to apply a new theme).</summary>
+    public static bool RestartRequested { get; set; }
+
     protected override void OnExit(ExitEventArgs e)
     {
         SecureDesktopClient.Current?.Dispose();
+        if (RestartRequested && _singleInstance != null)
+        {
+            // Let go of the single-copy lock first, or the new copy would just hand over to this closing one.
+            try { _singleInstance.ReleaseMutex(); } catch (ApplicationException) { }
+        }
         _singleInstance?.Dispose();
+        if (RestartRequested && Environment.ProcessPath is { } exe)
+        {
+            try
+            {
+                var start = new System.Diagnostics.ProcessStartInfo(exe) { UseShellExecute = false };
+                foreach (var arg in _args.Where(a => a != "--tray")) start.ArgumentList.Add(arg); // come back on screen
+                System.Diagnostics.Process.Start(start);
+            }
+            catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
+            {
+                AppLog.Warn($"Couldn't restart OmniDeck: {ex.Message}");
+            }
+        }
         base.OnExit(e);
     }
 }

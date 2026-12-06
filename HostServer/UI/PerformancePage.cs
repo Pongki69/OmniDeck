@@ -112,7 +112,7 @@ public sealed class PerformancePage : UserControl
         }
         _signalCard = new Border
         {
-            Background = Forms.Res("AccentContainer"), BorderBrush = new SolidColorBrush(Color.FromArgb(0x33, 0x78, 0xF0, 0xC8)), BorderThickness = new Thickness(1),
+            Background = Forms.Res("AccentContainer"), BorderBrush = new SolidColorBrush(Theme.A(0x33)), BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(12), Padding = new Thickness(26, 22, 26, 24), Child = signal,
         };
 
@@ -241,14 +241,14 @@ public sealed class PerformancePage : UserControl
 
         var hw = s.Hardware;
         Set(_tiles["CPU"], hw.CpuUsagePercent is double cpu ? $"{cpu:0}%" : "—",
-            hw.CpuTemperatureC is double ct ? $"{ct:0} °C · Motherboard sensor" : "Temperature not available", hw.CpuUsagePercent, record, TempColor(hw.CpuTemperatureC));
+            (hw.CpuPowerW is double cw ? $"{cw:0} W · " : "") + (hw.CpuTemperatureC is double ct ? $"{ct:0} °C · Motherboard sensor" : "Temperature not available"), hw.CpuUsagePercent, record, TempColor(hw.CpuTemperatureC));
         if (hw.Gpus.Count == 0) Set(_tiles["GPU"], "—", "No GPU readings", null, record);
         for (int i = 0; i < hw.Gpus.Count; i++)
         {
             var gpu = hw.Gpus[i];
             var tile = i == 0 ? _tiles["GPU"] : Tile(_tiles, _hardware, $"GPU {i + 1}", max: 100);
             Set(tile, gpu.UsagePercent is double u ? $"{u:0}%" : "—",
-                (gpu.TemperatureC is double t ? $"{t:0} °C · " : "No temperature · ") + gpu.Name, gpu.UsagePercent, record, TempColor(gpu.TemperatureC));
+                (gpu.PowerW is double gw ? $"{gw:0} W · " : "") + (gpu.TemperatureC is double t ? $"{t:0} °C · " : "No temperature · ") + gpu.Name, gpu.UsagePercent, record, TempColor(gpu.TemperatureC));
         }
 
         bool haveTool = PresentMonReader.Locate() != null;

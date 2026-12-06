@@ -56,6 +56,23 @@ class ProtocolTest {
     }
 
     @Test
+    fun helloSaysWhichButtonConfirms() {
+        // The PC reads these exact bytes (HostServer.Tests ConfirmButtonTests): 03 = keep the PC's, 07 = A confirms, 0F = B confirms.
+        val withB = Protocol.StreamRequest(1080, 60, 30, Protocol.VIDEO_HEVC, true, confirmWithB = true)
+        assertEquals("4F44010140E2010028A029A038043C1E0200000F", Protocol.buildHello(123456, 41000, 41001, withB).toHex())
+        val withA = Protocol.StreamRequest(1080, 60, 30, Protocol.VIDEO_HEVC, true, confirmWithB = false)
+        assertEquals("4F44010140E2010028A029A038043C1E02000007", Protocol.buildHello(123456, 41000, 41001, withA).toHex())
+    }
+
+    @Test
+    fun welcomeCarriesThePcsConfirmButton() {
+        fun flags(f: String) = Protocol.parseWelcome(hex("4F440201" + "00003C" + f + "78563412" + "8007" + "3804" + "80BB0000"), 20)!!.confirmWithB
+        assertEquals(null, flags("01"))  // older PC: keep the phone's
+        assertEquals(false, flags("11")) // A confirms
+        assertEquals(true, flags("31"))  // B confirms
+    }
+
+    @Test
     fun bitrateAbove255MatchesHostLayout() {
         val request = Protocol.StreamRequest(1080, 60, 300, Protocol.VIDEO_HEVC, true)
         assertEquals("4F44010140E2010028A029A038043C2C02000103", Protocol.buildHello(123456, 41000, 41001, request).toHex())
@@ -67,6 +84,19 @@ class ProtocolTest {
         val hello = Protocol.buildHello(123456, 41000, 41001, request)
         assertEquals(3, hello[16].toInt()) // the PC's CodecAv1
         assertEquals(1, hello[17].toInt()) // the PC's LatencyProfile.UltraLow
+    }
+
+    @Test
+    fun prefsMatchHostLayoutAndReplyParses() {
+        // Same bytes as the PC's Prefs_bytes_match_the_phone.
+        assertEquals("4F440E0133ABC81C0201", Protocol.buildPrefs(0x1CC8AB33, 2, true).toHex())
+        assertEquals("4F440E0133ABC81C0300", Protocol.buildPrefs(0x1CC8AB33, 3, false).toHex())
+        // With the overlay and playback the PC copies: same bytes as the PC's test.
+        assertEquals("4F440E0133ABC81C030E", Protocol.buildPrefs(0x1CC8AB33, 3, false, overlay = true, smoothPlayback = true).toHex())
+        assertEquals("4F440E0133ABC81C0305", Protocol.buildPrefs(0x1CC8AB33, 3, true, overlay = false, smoothPlayback = false).toHex())
+        assertEquals(5, Protocol.parsePrefsReply(hex("4F440F010500"), 6))
+        assertEquals(null, Protocol.parsePrefsReply(hex("4F440D010500"), 6))
+        assertEquals(null, Protocol.parsePrefsReply(hex("4F440F01050000"), 7))
     }
 
     @Test

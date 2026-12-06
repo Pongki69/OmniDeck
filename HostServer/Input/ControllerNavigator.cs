@@ -115,8 +115,9 @@ public sealed class NavMapper
         PadButtons pressed = buttons & ~_previous;
         if (!chording)
         {
-            if ((pressed & PadButtons.A) != 0) commands.Add(NavCommand.Accept);
-            if ((pressed & PadButtons.B) != 0) commands.Add(NavCommand.Back);
+            // A confirms and B goes back, or the other way round (Settings > Controller > Confirm with B).
+            if ((pressed & ConfirmButtons.Accept) != 0) commands.Add(NavCommand.Accept);
+            if ((pressed & ConfirmButtons.Cancel) != 0) commands.Add(NavCommand.Back);
             if ((pressed & PadButtons.X) != 0) commands.Add(NavCommand.Details);
             if ((pressed & PadButtons.Y) != 0) commands.Add(NavCommand.Favorite);
             if ((pressed & PadButtons.LeftShoulder) != 0) commands.Add(NavCommand.PreviousSection);
@@ -273,7 +274,21 @@ public sealed class ControllerNavigator : IDisposable
             {
                 Thread.Sleep(16);
                 if (!Enabled) continue;
-                Poll(Environment.TickCount64);
+                try
+                {
+                    Poll(Environment.TickCount64);
+                }
+                catch (Exception ex) when (ex is not (DllNotFoundException or EntryPointNotFoundException))
+                {
+                    // This runs on its own thread: an unexpected error here would close the whole app.
+                    // Log it (once a minute at most) and keep polling.
+                    long now = Environment.TickCount64;
+                    if (now - _lastPollError > 60_000)
+                    {
+                        _lastPollError = now;
+                        AppLog.Warn($"Controller polling hit an error and carried on: {ex.GetType().Name}: {ex.Message}");
+                    }
+                }
             }
         }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
@@ -281,6 +296,8 @@ public sealed class ControllerNavigator : IDisposable
             AppLog.Warn("XInput isn't available, so controller navigation is off.");
         }
     }
+
+    private long _lastPollError = -60_000;
 
     private void Poll(long now)
     {
@@ -330,7 +347,7 @@ public sealed class ControllerNavigator : IDisposable
         bool guideUsed = _desktopMouse.UsedThisHold;
         bool guideHeld = (buttons & PadButtons.Guide) != 0;
         var mouse = _desktopMouse.Update(buttons, rsx, rsy, ltv, rtv, seconds, guideHeld && DesktopMouseAllowed?.Invoke() == true);
-        if (mouse.Events.Count > 0) InputInjector.Send(mouse.Events);
+        if (mouse.Events.Count > 0) SecureDesktop.InputRoute.Send(mouse.Events);
         if (mouse.ToggleKeyboard) DesktopKeyboard.Toggle();
 
         var commands = _nav.Update(buttons, lx, ly, now);
@@ -391,7 +408,12 @@ public sealed class ControllerNavigator : IDisposable
             return;
         }
 
-        int slot = Enumerable.Range(0, Slots).Where(i => _connected[i]).OrderByDescending(i => _lastUsed[i]).First();
+        // Still "connected" while the disconnect is being debounced, but no slot may answer right now
+        // (a wireless pad dropping out for a moment): keep what was last reported until one does.
+        int slot = -1;
+        for (int i = 0; i < Slots; i++)
+            if (_connected[i] && (slot < 0 || _lastUsed[i] > _lastUsed[slot])) slot = i;
+        if (slot < 0) return;
         PadPower power = _reported?.Slot == slot && now < _nextBatteryCheck ? _reported.Power : ReadPower(slot);
         if (_reported?.Slot != slot || now >= _nextBatteryCheck) _nextBatteryCheck = now + 10_000;
         var info = new PadInfo(slot, power, ConnectedCount);

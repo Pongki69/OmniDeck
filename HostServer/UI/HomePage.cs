@@ -8,7 +8,7 @@ using RemoteGameStreamer.Host.Library;
 namespace RemoteGameStreamer.Host.UI;
 
 /// <summary>What the pairing cards show: where to connect, the PIN, and the server's state.</summary>
-public sealed record PairingInfo(string? Address, string? VpnAddress, string Pin, bool Serving, bool Streaming, string Status);
+public sealed record PairingInfo(string? Address, string? VpnAddress, string Pin, bool Serving, bool Streaming, string Status, string? DeviceId = null);
 
 /// <summary>
 /// Home: the console's front page. A hero for the game you're most likely to play next, the pairing
@@ -31,6 +31,9 @@ public sealed class HomePage : UserControl
     private readonly TextBlock _heroOpenText = new() { Text = "Open game", FontSize = 14.5, VerticalAlignment = VerticalAlignment.Center };
     private readonly Ellipse _pairDot = new() { Width = 8, Height = 8, Margin = new Thickness(0, 1, 9, 0), VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock _pairStatus = Kicker(""), _pairTitle, _pairAddress, _pairPin, _pairHint;
+    private readonly TextBlock _pairId = new() { FontSize = 40, FontWeight = FontWeights.Bold, Foreground = Brushes.White };
+    private readonly Border _pairIdBox;
+    private string? _deviceId;
     private readonly StackPanel _pinBlock = new() { Margin = new Thickness(0, 18, 0, 0) };
     private readonly TextBlock _shelfTitle = new() { Foreground = Forms.Res("Text"), FontSize = 20, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock _viewAllText = new() { FontSize = 14 };
@@ -58,7 +61,7 @@ public sealed class HomePage : UserControl
         _heroTitle = new TextBlock { Foreground = Forms.Res("Text"), FontSize = 40, FontWeight = FontWeights.Bold, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 10, 0, 0), LineHeight = 46, LineStackingStrategy = LineStackingStrategy.BlockLineHeight, MaxHeight = 140, TextTrimming = TextTrimming.CharacterEllipsis };
         _heroText = new TextBlock { Foreground = Forms.Res("Muted"), FontSize = 15, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 12, 0, 0) };
         _heroMeta = new TextBlock { Foreground = Forms.Res("Dim"), FontSize = 13, Margin = new Thickness(0, 18, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis };
-        _heroOpen = new Button { Style = Forms.StyleOf("Primary"), MinHeight = 46, Padding = new Thickness(18, 0, 18, 0), Margin = new Thickness(0, 0, 10, 8), Content = Forms.Horizontal(PadGlyphs.PadOnly(OnAccentGlyph("A")), _heroOpenText) };
+        _heroOpen = new Button { Style = Forms.StyleOf("Primary"), MinHeight = 46, Padding = new Thickness(18, 0, 18, 0), Margin = new Thickness(0, 0, 10, 8), Content = Forms.Horizontal(PadGlyphs.PadOnly(PadGlyphs.LiveChip(true, OnAccentGlyph)), _heroOpenText) };
         ((FrameworkElement)((StackPanel)_heroOpen.Content).Children[0]).Margin = new Thickness(0, 0, 10, 0);
         _heroOpen.Click += (_, _) => OpenHero();
         System.Windows.Automation.AutomationProperties.SetName(_heroOpen, "Open game");
@@ -99,8 +102,44 @@ public sealed class HomePage : UserControl
 
         // Pairing card (teal)
         _pairTitle = new TextBlock { Text = "Your PC, untethered.", Foreground = Forms.Res("Text"), FontSize = 24, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 14, 0, 0) };
-        _pairAddress = new TextBlock { Foreground = Forms.Res("TabText"), FontSize = 15, Margin = new Thickness(0, 10, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis };
-        _pairPin = new TextBlock { Foreground = Forms.Res("AccentText"), FontSize = 44, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 2, 0, 0) };
+        _pairAddress = new TextBlock { Foreground = Forms.Res("Muted"), FontSize = 13, Margin = new Thickness(0, 10, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis };
+
+        // The PC ID, the way to find this PC from the phone: big and white straight on the card (no box), with a quiet
+        // "Copy" link beside it, so it's the first thing read after the title.
+        // An icon button (Windows' copy glyph, two pages). A tick replaces it for a moment once it's copied.
+        const string CopyGlyph = "", DoneGlyph = "";
+        var copyIcon = new TextBlock
+        {
+            Text = CopyGlyph, FontFamily = (FontFamily)Application.Current.Resources["Icons"], FontSize = 18,
+            Foreground = Forms.Res("AccentText"), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+        };
+        var copyId = new Button
+        {
+            Style = Forms.StyleOf("Ghost"), Content = copyIcon, Width = 42, Height = 42, Padding = new Thickness(0),
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 2, 0, 0), ToolTip = "Copy the PC ID",
+        };
+        System.Windows.Automation.AutomationProperties.SetName(copyId, "Copy the PC ID");
+        var copiedTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1.6) };
+        copiedTimer.Tick += (_, _) => { copiedTimer.Stop(); copyIcon.Text = CopyGlyph; };
+        copyId.Click += (_, _) =>
+        {
+            if (!Toast.Copy(_deviceId?.Replace(" ", ""), "PC ID")) return;
+            copyIcon.Text = DoneGlyph;
+            copiedTimer.Stop();
+            copiedTimer.Start();
+        };
+        var idLine = Forms.Horizontal(_pairId, copyId);
+        idLine.VerticalAlignment = VerticalAlignment.Center;
+        _pairId.Margin = new Thickness(0, 2, 0, 0);
+        _pairId.Effect = new System.Windows.Media.Effects.DropShadowEffect
+        {
+            Color = Colors.White, BlurRadius = 18, ShadowDepth = 0, Opacity = .18, RenderingBias = System.Windows.Media.Effects.RenderingBias.Performance,
+        };
+        var idStack = new StackPanel();
+        idStack.Children.Add(Kicker("YOUR PC ID"));
+        idStack.Children.Add(idLine);
+        _pairIdBox = new Border { Margin = new Thickness(0, 18, 0, 0), Child = idStack };
+        _pairPin = new TextBlock { Foreground = Forms.Res("AccentText"), FontSize = 36, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 2, 0, 0) };
         _pairHint = new TextBlock { Text = "Same Wi-Fi, or Tailscale on both devices.", Foreground = Forms.Res("Muted"), FontSize = 13, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 14, 0, 0) };
         _pinBlock.Children.Add(Kicker("PAIRING PIN"));
         _pinBlock.Children.Add(_pairPin);
@@ -110,7 +149,8 @@ public sealed class HomePage : UserControl
         System.Windows.Automation.AutomationProperties.SetName(connect, "Connect phone");
         var statusRow = Forms.Horizontal(_pairDot, _pairStatus);
         var pairStack = new StackPanel();
-        foreach (var e in new UIElement[] { statusRow, _pairTitle, _pairAddress, _pinBlock, connect, _pairHint }) pairStack.Children.Add(e);
+        _pinBlock.Margin = new Thickness(0, 16, 0, 0);
+        foreach (var e in new UIElement[] { statusRow, _pairTitle, _pairIdBox, _pairAddress, _pinBlock, connect, _pairHint }) pairStack.Children.Add(e);
         _pair = new Border
         {
             // Depth: lit from the top left and deepening towards the bottom right, an edge that catches the light at
@@ -119,12 +159,12 @@ public sealed class HomePage : UserControl
             {
                 new(Color.FromRgb(0x20, 0x42, 0x44), 0), new(Color.FromRgb(0x17, 0x31, 0x36), .5), new(Color.FromRgb(0x10, 0x22, 0x2A), 1),
             }, new Point(0, 0), new Point(1, 1)),
-            BorderBrush = new LinearGradientBrush(Color.FromArgb(0x66, 0x78, 0xF0, 0xC8), Color.FromArgb(0x14, 0x78, 0xF0, 0xC8), 90),
+            BorderBrush = new LinearGradientBrush(Theme.A(0x66), Theme.A(0x14), 90),
             BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(18), Child = PairLayers(pairStack),
         };
         _pairPin.Effect = new System.Windows.Media.Effects.DropShadowEffect
         {
-            Color = Color.FromRgb(0x78, 0xF0, 0xC8), BlurRadius = 26, ShadowDepth = 0, Opacity = .45, RenderingBias = System.Windows.Media.Effects.RenderingBias.Performance,
+            Color = Theme.Accent, BlurRadius = 26, ShadowDepth = 0, Opacity = .45, RenderingBias = System.Windows.Media.Effects.RenderingBias.Performance,
         };
 
         _top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(7, GridUnitType.Star) });
@@ -168,7 +208,7 @@ public sealed class HomePage : UserControl
         var layers = new Grid();
         layers.Children.Add(new Border
         {
-            Background = new RadialGradientBrush(Color.FromArgb(0x38, 0x78, 0xF0, 0xC8), Color.FromArgb(0, 0x78, 0xF0, 0xC8))
+            Background = new RadialGradientBrush(Theme.A(0x38), Theme.A(0))
             {
                 Center = new Point(.92, .05), GradientOrigin = new Point(.92, .05), RadiusX = .75, RadiusY = .7,
             },
@@ -176,7 +216,7 @@ public sealed class HomePage : UserControl
         layers.Children.Add(new TextBlock
         {
             Text = "", FontFamily = (FontFamily)Application.Current.FindResource("Icons"), FontSize = 190,
-            Foreground = new SolidColorBrush(Color.FromArgb(0x10, 0x78, 0xF0, 0xC8)), IsHitTestVisible = false,
+            Foreground = new SolidColorBrush(Theme.A(0x10)), IsHitTestVisible = false,
             HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, -18, -34),
             RenderTransformOrigin = new Point(.5, .5), RenderTransform = new RotateTransform(-14),
         });
@@ -254,7 +294,11 @@ public sealed class HomePage : UserControl
         _pairStatus.Foreground = Forms.Res(p.Streaming ? "AccentText" : p.Serving ? "Warning" : "Muted");
         _pairDot.Fill = Forms.Res(p.Streaming ? "Accent" : p.Serving ? "Warning" : "Dim");
         _pairTitle.Text = p.Streaming ? "Your phone is connected." : "Your PC, untethered.";
-        _pairAddress.Text = p.Address == null ? "The server isn't running." : p.VpnAddress != null ? $"{p.Address}  ·  VPN {p.VpnAddress}" : p.Address;
+        _deviceId = p.DeviceId;
+        _pairId.Text = p.DeviceId ?? "--- --- ---";
+        _pairIdBox.Visibility = p.DeviceId != null ? Visibility.Visible : Visibility.Collapsed;
+        _pairAddress.Text = p.Address == null ? "The server isn't running."
+            : "Address " + (p.VpnAddress != null ? $"{p.Address}  ·  VPN {p.VpnAddress}" : p.Address);
         _pairPin.Text = p.Pin;
         _pinBlock.Visibility = p.Serving ? Visibility.Visible : Visibility.Collapsed;
         _pairHint.Text = p.Streaming ? "Start a game and it plays on your phone." : "Same Wi-Fi, or Tailscale on both devices.";

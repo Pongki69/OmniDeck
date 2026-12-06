@@ -60,6 +60,41 @@ public static class Motion
         public int dmICMMethod, dmICMIntent, dmMediaType, dmDitherType, dmReserved1, dmReserved2, dmPanningWidth, dmPanningHeight;
     }
 
+    // Every endless animation, so they can all stop while the window is hidden in the notification area.
+    // A hidden window still ticks its animations at the display rate, which costs CPU for nothing.
+    private static readonly List<WeakReference<AnimationClock>> Loops = new();
+    private static bool _suspended;
+
+    /// <summary>Starts an endless animation that <see cref="Suspend"/> can pause. Use for anything with RepeatBehavior.Forever.</summary>
+    public static void Forever(IAnimatable target, DependencyProperty property, AnimationTimeline animation)
+    {
+        var clock = animation.CreateClock();
+        target.ApplyAnimationClock(property, clock);
+        if (_suspended) clock.Controller?.Pause();
+        lock (Loops)
+        {
+            Loops.RemoveAll(w => !w.TryGetTarget(out _));
+            Loops.Add(new WeakReference<AnimationClock>(clock));
+        }
+    }
+
+    /// <summary>Pauses (true) or resumes (false) every endless animation.</summary>
+    public static void Suspend(bool suspend)
+    {
+        if (_suspended == suspend) return;
+        _suspended = suspend;
+        lock (Loops)
+        {
+            Loops.RemoveAll(w => !w.TryGetTarget(out _));
+            foreach (var weak in Loops)
+            {
+                if (!weak.TryGetTarget(out var clock) || clock.Controller is not { } controller) continue;
+                if (suspend) controller.Pause();
+                else controller.Resume();
+            }
+        }
+    }
+
     /// <summary>False when the user turned animations off in Windows (Accessibility â Visual effects).</summary>
     public static bool Enabled => SystemParameters.ClientAreaAnimation;
 
@@ -103,8 +138,8 @@ public static class Motion
         element.Opacity = 0;
         element.BeginAnimation(UIElement.OpacityProperty, fade);
         shift.BeginAnimation(TranslateTransform.YProperty, rise2);
-        scale.BeginAnimation(ScaleTransform.ScaleXProperty, grow);
-        scale.BeginAnimation(ScaleTransform.ScaleYProperty, grow);
+        Forever(scale, ScaleTransform.ScaleXProperty, grow);
+        Forever(scale, ScaleTransform.ScaleYProperty, grow);
     }
 
     /// <summary>Children of a panel arrive one after another.</summary>
@@ -171,7 +206,7 @@ public static class Motion
             return;
         }
         if (dot.HasAnimatedProperties) return; // already breathing
-        dot.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(1, 0.35, TimeSpan.FromSeconds(1.1))
+        Forever(dot, UIElement.OpacityProperty, new DoubleAnimation(1, 0.35, TimeSpan.FromSeconds(1.1))
         {
             AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
         });
@@ -196,9 +231,9 @@ public static class Motion
             var period = TimeSpan.FromSeconds(2.2);
             var offset = TimeSpan.FromSeconds(2.2 * i / rings.Length);
             var grow = new DoubleAnimation(0.25, 1, period) { BeginTime = offset, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = Soft };
-            scale.BeginAnimation(ScaleTransform.ScaleXProperty, grow);
-            scale.BeginAnimation(ScaleTransform.ScaleYProperty, grow);
-            ring.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0.8, 0, period) { BeginTime = offset, RepeatBehavior = RepeatBehavior.Forever });
+            Forever(scale, ScaleTransform.ScaleXProperty, grow);
+            Forever(scale, ScaleTransform.ScaleYProperty, grow);
+            Forever(ring, UIElement.OpacityProperty, new DoubleAnimation(0.8, 0, period) { BeginTime = offset, RepeatBehavior = RepeatBehavior.Forever });
         }
     }
 

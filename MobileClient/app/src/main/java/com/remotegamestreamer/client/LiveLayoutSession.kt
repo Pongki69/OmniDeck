@@ -8,6 +8,9 @@ package com.remotegamestreamer.client
 object LiveLayoutSession {
     @Volatile var onLeftApp: (() -> Unit)? = null
 
+    /** True while a system screen opened on purpose (a file picker, Google's account picker) is in front: not leaving the app. */
+    @Volatile var systemPickerOpen = false
+
     fun leftApp() {
         onLeftApp?.invoke()
         onLeftApp = null

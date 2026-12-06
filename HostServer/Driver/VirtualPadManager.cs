@@ -119,11 +119,7 @@ public sealed class VirtualPadManager : IPadSink, IDisposable
     }
 
     /// <summary>To the secure desktop helper while a UAC prompt or the lock screen is up, otherwise to this desktop.</summary>
-    private static void Deliver(IReadOnlyList<InjectedInput> events)
-    {
-        if (SecureDesktopClient.Current?.TryInject(events) == true) return;
-        InputInjector.Send(events);
-    }
+    private static void Deliver(IReadOnlyList<InjectedInput> events) => InputRoute.Send(events);
 
     private static ushort ScanOf(ushort vk) => (ushort)MapVirtualKeyW(vk, 0 /* MAPVK_VK_TO_VSC */);
 

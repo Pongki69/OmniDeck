@@ -10,7 +10,7 @@ using RemoteGameStreamer.Host.Settings;
 namespace RemoteGameStreamer.Host.UI;
 
 /// <summary>
-/// Plays a game's YouTube trailer on its page: muted and looping, with YouTube's controls and overlays hidden. Uses the Edge
+/// Plays a game's YouTube trailer on its page: with sound, looping, at the best quality YouTube has, with YouTube's controls and overlays hidden. Uses the Edge
 /// WebView2 runtime that comes with Windows. The browser is only created while a trailer is on screen and is
 /// torn down when the page closes or a game starts, so it never runs alongside a game.
 /// </summary>
@@ -127,7 +127,10 @@ public sealed partial class TrailerPlayer : ContentControl
             string page = Path.Combine(folder, "trailer");
             Directory.CreateDirectory(page);
             await File.WriteAllTextAsync(Path.Combine(page, "index.html"), Html);
-            var env = await CoreWebView2Environment.CreateAsync(null, folder);
+            // Trailers play with sound as soon as the page opens, like a console's game page, so the browser
+            // mustn't hold back unmuted autoplay until a click (nobody clicks with a controller).
+            var options = new CoreWebView2EnvironmentOptions("--autoplay-policy=no-user-gesture-required");
+            var env = await CoreWebView2Environment.CreateAsync(null, folder, options);
             await web.EnsureCoreWebView2Async(env);
             if (!ReferenceEquals(_web, web)) return; // closed while starting
             var core = web.CoreWebView2;
@@ -167,14 +170,24 @@ public sealed partial class TrailerPlayer : ContentControl
         <style>
         html,body{margin:0;height:100%;background:#000;overflow:hidden;position:relative}
         /* Taller than the frame and centred: the picture still fills it edge to edge, while YouTube's title bar,
-           logo and "More videos" strip sit on the hidden top and bottom edges. No pointer, so no hover chrome. */
-        iframe{border:0;position:absolute;left:0;top:-90px;width:100%;height:calc(100% + 180px);display:block;pointer-events:none}
+           logo and "More videos" strip sit on the hidden top and bottom edges. No pointer, so no hover chrome.
+           The frame is laid out at 4K size and scaled down to fit (see fit() below): YouTube picks the stream
+           from the player's size, so a big player gets its sharpest one. */
+        iframe{border:0;position:absolute;left:0;top:-90px;display:block;pointer-events:none;transform-origin:0 0}
         </style>
         </head><body><script>
         const q = new URLSearchParams(location.search);
         const v = q.get('v') || '', list = q.get('list') || '';
         const okV = /^[A-Za-z0-9_-]{11}$/.test(v), okL = /^[A-Za-z0-9_-]{2,64}$/.test(list);
-        const common = 'autoplay=1&mute=1&loop=1&rel=0&playsinline=1&controls=0&disablekb=1&fs=0&iv_load_policy=3&cc_load_policy=0';
+        const common = 'autoplay=1&loop=1&rel=0&playsinline=1&controls=0&disablekb=1&fs=0&iv_load_policy=3&cc_load_policy=0&vq=hd2160';
+        const PlayerWidth = 3840; // device pixels YouTube should see: asks for its 4K stream, or the best below it
+        function fit(f) {
+          const w = document.body.clientWidth, h = document.body.clientHeight + 180;
+          const k = Math.max(1, PlayerWidth / (window.devicePixelRatio || 1) / Math.max(1, w));
+          f.style.width = (w * k) + 'px';
+          f.style.height = (h * k) + 'px';
+          f.style.transform = 'scale(' + (1 / k) + ')';
+        }
         let src = null;
         if (okL) src = 'https://www.youtube-nocookie.com/embed/' + (okV ? v : 'videoseries') + '?list=' + list + '&' + common;
         else if (okV) src = 'https://www.youtube-nocookie.com/embed/' + v + '?playlist=' + v + '&' + common;
@@ -183,7 +196,9 @@ public sealed partial class TrailerPlayer : ContentControl
           f.allow = 'autoplay; encrypted-media; picture-in-picture; fullscreen';
           f.allowFullscreen = true;
           f.src = src;
+          fit(f);
           document.body.appendChild(f);
+          window.addEventListener('resize', () => fit(f));
         }
         </script></body></html>
         """;

@@ -54,6 +54,10 @@ class KeyAccessoryBar(context: Context, private val latch: ModifierLatch) : Line
     private val keyRow = LinearLayout(context).apply { orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
     private val quickRow = LinearLayout(context).apply { orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
     private val quickScroll = scroller(quickRow)
+    private val keyScroll = scroller(keyRow)
+    /** F1 to F12 while Fn is on: their own rows, every key the same width, so all twelve show in order and none scroll away. */
+    private val functionGrid = LinearLayout(context).apply { orientation = VERTICAL; visibility = View.GONE }
+    private var functionColumns = 0
     private val notice = TextView(context).apply {
         text = "Update OmniDeck on the PC for Esc, F1 to F12, Ctrl, Alt and shortcuts."
         setTextColor(AppUi.textSecondary)
@@ -84,7 +88,7 @@ class KeyAccessoryBar(context: Context, private val latch: ModifierLatch) : Line
         setPadding(dp(4), dp(4), dp(4), dp(4))
         val main = LinearLayout(context).apply { orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         main.addView(modifierRow, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
-        main.addView(scroller(keyRow), LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        main.addView(keyScroll, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         val tail = LinearLayout(context).apply { orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         tail.addView(button("⌨", "Show or hide the phone keyboard") { onKeyboardToggle?.invoke() })
         moreButton = button("⋯", "More keys: arrows and shortcuts") {
@@ -93,6 +97,7 @@ class KeyAccessoryBar(context: Context, private val latch: ModifierLatch) : Line
         }
         tail.addView(moreButton)
         main.addView(tail)
+        addView(functionGrid, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(4) })
         addView(main, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         addView(quickScroll, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4) })
         rebuild()
@@ -112,6 +117,13 @@ class KeyAccessoryBar(context: Context, private val latch: ModifierLatch) : Line
         latch.clearAll()
         if (keyRow.childCount > 0) rebuildKeys()
         refreshModifiers()
+    }
+
+    /** Opened from the HUD's Fn button: F1 to F12 straight away (Fn locked on until tapped or the bar closes). */
+    fun showFunctionKeys() {
+        if (!extendedKeys || latch.state(Modifier.FN) == ModifierLatch.State.LOCKED) return
+        latch.toggleLock(Modifier.FN)
+        afterModifierChange(Modifier.FN)
     }
 
     private fun rebuild() {
@@ -145,7 +157,39 @@ class KeyAccessoryBar(context: Context, private val latch: ModifierLatch) : Line
     private fun rebuildKeys() {
         keyRow.removeAllViews()
         if (!extendedKeys) keyRow.addView(notice)
-        for (key in KeyBarKeys.mainRow(extendedKeys, latch.fnActive)) keyRow.addView(keyButton(key))
+        // The navigation keys stay in their row; Fn adds F1 to F12 above it.
+        for (key in KeyBarKeys.mainRow(extendedKeys, fn = false)) keyRow.addView(keyButton(key))
+        keyScroll.scrollTo(0, 0)
+        val fn = extendedKeys && latch.fnActive
+        functionGrid.visibility = if (fn) View.VISIBLE else View.GONE
+        if (fn) buildFunctionGrid(width)
+    }
+
+    /** One row of twelve when there's room for keys at least [MIN_FUNCTION_KEY_DP] wide, otherwise F1–F6 over F7–F12. */
+    private fun buildFunctionGrid(barWidth: Int) {
+        val usable = barWidth - paddingLeft - paddingRight
+        val columns = if (usable <= 0 || usable / KeyBarKeys.FUNCTION.size >= dp(MIN_FUNCTION_KEY_DP)) KeyBarKeys.FUNCTION.size
+            else KeyBarKeys.FUNCTION.size / 2
+        if (columns == functionColumns && functionGrid.childCount > 0) return
+        functionColumns = columns
+        functionGrid.removeAllViews()
+        KeyBarKeys.FUNCTION.chunked(columns).forEachIndexed { i, keys ->
+            val row = LinearLayout(context).apply { orientation = HORIZONTAL }
+            keys.forEachIndexed { j, key ->
+                row.addView(keyButton(key).apply {
+                    minWidth = 0
+                    setPadding(0, 0, 0, 0)
+                    layoutParams = LayoutParams(0, dp(40), 1f).apply { marginEnd = if (j < keys.lastIndex) dp(4) else 0 }
+                })
+            }
+            functionGrid.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { if (i > 0) topMargin = dp(4) })
+        }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        // Rotating the phone can change whether twelve fit on one row.
+        if (functionGrid.visibility == View.VISIBLE && w != oldw) post { buildFunctionGrid(width) }
     }
 
     private fun tapModifier(m: Modifier) {
@@ -287,6 +331,7 @@ class KeyAccessoryBar(context: Context, private val latch: ModifierLatch) : Line
 
     private companion object {
         const val IDLE_RELEASE_MS = 20_000L
+        const val MIN_FUNCTION_KEY_DP = 48
         const val FIRST_REPEAT_MS = 400L
         const val REPEAT_MS = 90L
     }

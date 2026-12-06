@@ -3,6 +3,7 @@ package com.remotegamestreamer.client
 import android.content.Context
 import com.remotegamestreamer.client.input.HudLayout
 import com.remotegamestreamer.client.net.Protocol
+import com.remotegamestreamer.client.net.SecretBox
 import java.util.Base64
 
 /** Everything the Settings screen and layout editor save. */
@@ -59,6 +60,52 @@ class AppSettings(context: Context) {
         get() = prefs.getInt("streamVolume", 100)
         set(v) = prefs.edit().putInt("streamVolume", v.coerceIn(0, 150)).apply()
 
+    /**
+     * Accent colour name, one of [OmniDeckAccent.choices]: the same choices as the PC app.
+     * Set from this phone's settings: also marks it to be sent to the PC on the next connect.
+     */
+    var themeColor: String
+        get() = prefs.getString("themeColor", "Mint") ?: "Mint"
+        set(v) = prefs.edit().putString("themeColor", v).putBoolean("themeColorPending", true).apply()
+
+    /** Changed on this phone since the PC last confirmed it. Otherwise the PC's colour is copied here. */
+    val themeColorPending: Boolean get() = prefs.getBoolean("themeColorPending", false)
+
+    /** The PC told us the colour both use (after taking ours, if one was pending). */
+    fun syncThemeColor(fromPc: String) =
+        prefs.edit().putString("themeColor", fromPc).putBoolean("themeColorPending", false).apply()
+
+    /** Ticks and clicks in the app's menus (the controller wheel, selections). */
+    var menuSounds: Boolean
+        get() = prefs.getBoolean("menuSounds", true)
+        set(v) = prefs.edit().putBoolean("menuSounds", v).apply()
+
+    /** B confirms and A goes back in the PC's menus (Nintendo style). Sent to the PC so both match. */
+    /**
+     * Video and sound on the same connection as the controls (needed through routers and over the internet).
+     * Off goes back to separate connections, as before; PCs too old for it do that by themselves.
+     */
+    var singleSocket: Boolean
+        get() = prefs.getBoolean("singleSocket", true)
+        set(v) = prefs.edit().putBoolean("singleSocket", v).apply()
+
+    /** Set from this phone's settings: also marks it to be sent to the PC on the next connect. */
+    var confirmWithB: Boolean
+        get() = prefs.getBoolean("confirmWithB", false)
+        set(v) = prefs.edit().putBoolean("confirmWithB", v).putBoolean("confirmWithBPending", true).apply()
+
+    /** Changed on this phone since the PC last confirmed it. Otherwise the PC's choice is kept and copied here. */
+    val confirmWithBPending: Boolean get() = prefs.getBoolean("confirmWithBPending", false)
+
+    /** The PC told us its choice (after taking ours, if one was pending). */
+    fun syncConfirmWithB(fromPc: Boolean) =
+        prefs.edit().putBoolean("confirmWithB", fromPc).putBoolean("confirmWithBPending", false).apply()
+
+    /** The logo intro when the app opens. */
+    var introAnimation: Boolean
+        get() = prefs.getBoolean("introAnimation", true)
+        set(v) = prefs.edit().putBoolean("introAnimation", v).apply()
+
     var sound: Boolean
         get() = prefs.getBoolean("sound", true)
         set(v) = prefs.edit().putBoolean("sound", v).apply()
@@ -76,6 +123,11 @@ class AppSettings(context: Context) {
         set(v) = prefs.edit().putBoolean("stickLocked", v).apply()
 
     /** True uses touch dragging for the camera; false reserves it for a physical right stick. */
+    /** The Mouse button's touch style: false = Mouse (double-tap right-clicks, hold drags), true = Trackpad (laptop gestures). */
+    var trackpadStyle: Boolean
+        get() = prefs.getBoolean("trackpadStyle", false)
+        set(v) = prefs.edit().putBoolean("trackpadStyle", v).apply()
+
     var touchDragCamera: Boolean
         get() = prefs.getBoolean("touchDragCamera", true)
         set(v) = prefs.edit().putBoolean("touchDragCamera", v).apply()
@@ -118,13 +170,19 @@ class AppSettings(context: Context) {
         prefs.edit().putString(HUD_PRESET_PREFIX + encodedName, layout.serialize()).apply()
     }
 
+    fun deleteHudPreset(name: String) {
+        val encodedName = Base64.getUrlEncoder().withoutPadding().encodeToString(name.toByteArray(Charsets.UTF_8))
+        prefs.edit().remove(HUD_PRESET_PREFIX + encodedName).apply()
+    }
+
     fun loadHudPreset(name: String): HudLayout? {
         val encodedName = Base64.getUrlEncoder().withoutPadding().encodeToString(name.toByteArray(Charsets.UTF_8))
         return prefs.getString(HUD_PRESET_PREFIX + encodedName, null)?.let(HudLayout::parse)
     }
 
     // Screen recorders capture at 60 FPS; streaming faster while recording only adds load.
-    fun streamRequest() = Protocol.StreamRequest(maxHeight, if (recordingMode) minOf(fps, 60) else fps, bitrateMbps, videoCodec, sound, streamingMode)
+    fun streamRequest() = Protocol.StreamRequest(maxHeight, if (recordingMode) minOf(fps, 60) else fps, bitrateMbps, videoCodec, sound, streamingMode,
+        if (confirmWithBPending) confirmWithB else null, singleSocket)
 
     /**
      * Picking a streaming mode also sets the matching bitrate and playback, which can still be
@@ -164,6 +222,48 @@ class AppSettings(context: Context) {
 
     fun rememberHostKey(address: String, key: String) = prefs.edit().putString(HOST_KEY_PREFIX + address, key).apply()
 
+    // ---------------- Saved PCs (the connect screen's cards) ----------------
+
+    /** PCs this phone connected to, most recent first. Favourites are shown in their own row. */
+    fun savedPcs(): List<SavedPc> {
+        val pcs = runCatching {
+            val array = org.json.JSONArray(prefs.getString("savedPcs", "[]"))
+            (0 until array.length()).map { SavedPc.fromJson(array.getJSONObject(it)) }
+        }.getOrDefault(emptyList()).sortedByDescending { it.lastUsed }
+        // Password keys saved plain by an older version move into the Keystore. One that can't be moved is kept as it was.
+        if (pcs.none { SecretBox.needsUpgrade(it.passwordKey) }) return pcs
+        val upgraded = pcs.map { pc -> pc.passwordKey?.let(SecretBox::upgrade)?.let { pc.copy(passwordKey = it) } ?: pc }
+        if (upgraded != pcs) writePcs(upgraded)
+        return upgraded
+    }
+
+    private fun writePcs(pcs: List<SavedPc>) {
+        val array = org.json.JSONArray()
+        pcs.forEach { array.put(it.toJson()) }
+        prefs.edit().putString("savedPcs", array.toString()).apply()
+    }
+
+    /** After a connection: adds the PC or refreshes it (new address or name), keeping its star. */
+    fun rememberPc(id: Int, name: String, address: String, passwordKey: ByteArray?, keepOldKey: Boolean) {
+        val all = savedPcs()
+        val old = all.firstOrNull { it.matches(id, address) }
+        val pc = SavedPc(
+            id = if (id != 0) id else old?.id ?: 0,
+            name = name.ifBlank { old?.name ?: address },
+            address = address,
+            lastUsed = System.currentTimeMillis(),
+            favorite = old?.favorite ?: false,
+            // Saved only protected: if the Keystore can't be used, the password is asked for again next time.
+            passwordKey = passwordKey?.let(SecretBox::seal)
+                ?: if (keepOldKey || passwordKey != null) old?.passwordKey else null, // a failed seal keeps what was there
+        )
+        writePcs(listOf(pc) + all.filter { it !== old }.take(MAX_SAVED_PCS - 1))
+    }
+
+    fun updatePc(pc: SavedPc, change: (SavedPc) -> SavedPc) = writePcs(savedPcs().map { if (it.key == pc.key) change(it) else it })
+
+    fun removePc(pc: SavedPc) = writePcs(savedPcs().filter { it.key != pc.key })
+
     fun forgetHostKeys() {
         val editor = prefs.edit()
         prefs.all.keys.filter { it.startsWith(HOST_KEY_PREFIX) }.forEach(editor::remove)
@@ -172,6 +272,7 @@ class AppSettings(context: Context) {
 
     companion object {
         private const val HOST_KEY_PREFIX = "hostKey_"
+        const val MAX_SAVED_PCS = 24
         private const val HUD_PRESET_PREFIX = "hudPreset_"
         const val MIN_CAMERA_SENSITIVITY = 25
         const val MAX_CAMERA_SENSITIVITY = 400

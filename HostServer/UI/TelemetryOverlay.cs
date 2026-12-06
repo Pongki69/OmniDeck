@@ -37,7 +37,7 @@ public sealed class TelemetryOverlay : Window
         Content = new Border
         {
             Background = new SolidColorBrush(Color.FromArgb(205, 0x0B, 0x10, 0x17)),
-            BorderBrush = new SolidColorBrush(Color.FromArgb(170, 0x78, 0xF0, 0xC8)),
+            BorderBrush = new SolidColorBrush(Theme.A(170)),
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(8),
             Padding = new Thickness(10, 6, 10, 6),
@@ -47,6 +47,9 @@ public sealed class TelemetryOverlay : Window
     }
 
     public OverlayCorner Corner { get; set; } = OverlayCorner.TopRight;
+
+    /// <summary>Which readings to show (Settings › Display › Performance overlay).</summary>
+    public OverlayItems Items { get; set; } = new();
 
     protected override void OnSourceInitialized(EventArgs e)
     {
@@ -58,18 +61,33 @@ public sealed class TelemetryOverlay : Window
 
     public void Display(TelemetrySnapshot s)
     {
-        var lines = new List<string>();
-        if (s.Game is { } g) lines.Add($"{Trim(s.GameName)}  {g.Fps,4:0} FPS  {g.AvgFrameTimeMs,5:0.0} ms");
-        if (s.Stream is { } st) lines.Add($"Stream {st.ActualFps,4:0} FPS  {1000 / Math.Max(1, st.ActualFps),5:0.0} ms  {st.Mbps,5:0.0} Mbps  {st.Connection}");
-        lines.Add($"CPU {Pct(s.Hardware.CpuUsagePercent)} {Temp(s.Hardware.CpuTemperatureC)}");
-        foreach (var gpu in s.Hardware.Gpus.Take(2))
-            lines.Add($"GPU {Pct(gpu.UsagePercent)} {Temp(gpu.TemperatureC)}  {gpu.Vendor}");
-        _text.Text = string.Join("\n", lines);
+        _text.Text = Format(s, Items);
+        // Everything switched off: hide the box, but keep the window so readings resume when something is switched back on.
+        ((UIElement)Content).Visibility = _text.Text.Length > 0 ? Visibility.Visible : Visibility.Hidden;
     }
 
+    /// <summary>The overlay's text: one line each for the game, the stream, the CPU and each GPU, with only the chosen readings.</summary>
+    public static string Format(TelemetrySnapshot s, OverlayItems items)
+    {
+        var lines = new List<string>();
+        if (s.Game is { } g && (items.Fps || items.FrameTime))
+            lines.Add(Line(Trim(s.GameName), items.Fps ? $"{g.Fps,4:0} FPS" : null, items.FrameTime ? $"{g.AvgFrameTimeMs,5:0.0} ms frametime" : null));
+        if (s.Stream is { } st && items.Stream)
+            lines.Add(Line("Stream", $"{st.ActualFps,4:0} FPS", items.FrameTime ? $"{1000 / Math.Max(1, st.ActualFps),5:0.0} ms" : null, $"{st.Mbps,5:0.0} Mbps", st.Connection.ToString()));
+        var hw = s.Hardware;
+        if (items.CpuUsage || items.CpuTemperature || items.CpuPower)
+            lines.Add(Line("CPU", items.CpuUsage ? Pct(hw.CpuUsagePercent) : null, items.CpuTemperature ? Temp(hw.CpuTemperatureC) : null, items.CpuPower ? Watts(hw.CpuPowerW) : null));
+        if (items.GpuUsage || items.GpuTemperature || items.GpuPower)
+            foreach (var gpu in hw.Gpus.Take(2))
+                lines.Add(Line("GPU", items.GpuUsage ? Pct(gpu.UsagePercent) : null, items.GpuTemperature ? Temp(gpu.TemperatureC) : null, items.GpuPower ? Watts(gpu.PowerW) : null, gpu.Vendor));
+        return string.Join("\n", lines.Where(l => l.Length > 0));
+    }
+
+    private static string Line(string label, params string?[] parts) => string.Join("  ", parts.Where(p => !string.IsNullOrEmpty(p)).Prepend(label.PadRight(6)));
     private static string Trim(string? name) => name is { Length: > 18 } n ? n[..17] + "…" : name ?? "Game";
-    private static string Pct(double? v) => v is double d ? $"{d,3:0}%" : "  —";
-    private static string Temp(double? c) => c is double d ? $"{d:0}°C" : "";
+    private static string Pct(double? v) => v is double d ? $"{d,3:0}%" : "  —%";
+    private static string Temp(double? c) => c is double d ? $"{d,3:0}°C" : "  —°C";
+    private static string Watts(double? w) => w is double d ? $"{d,4:0} W" : "   — W";
 
     private void Place()
     {

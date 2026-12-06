@@ -29,7 +29,7 @@ public static partial class LogFormatter
     private static partial Regex Tokens();
 
     private static readonly Brush Plain = Frozen(0xC6, 0xCF, 0xDA);
-    private static readonly Brush Address = Frozen(0x78, 0xF0, 0xC8);
+    private static readonly Brush Address = Frozen(Theme.Accent.R, Theme.Accent.G, Theme.Accent.B); // the theme accent
     private static readonly Brush Encoder = Frozen(0x7D, 0xD3, 0xFC);
     private static readonly Brush Number = Frozen(0xF3, 0xF6, 0xF9);
     private static readonly Brush Warn = Frozen(0xFC, 0xD3, 0x4D);

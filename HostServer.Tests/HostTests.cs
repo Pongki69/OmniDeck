@@ -227,6 +227,158 @@ public class SecureTransportTests
 
     private static byte[] Welcome(SessionKeys client, byte[] sealedWelcome) => client.Control.Open(sealedWelcome)!;
 
+    // ---------------- Single-socket mode ----------------
+
+    [Fact]
+    public void Single_socket_phones_get_media_on_the_hello_socket_and_the_welcome_says_so()
+    {
+        var pad = new RecordingPad();
+        var sessions = new SessionManager(pad, Pin, Params);
+        var hello = Convert.FromHexString("4F44010140E2010028A029A038043C1E02000013"); // features 0x13: single socket
+        Assert.True(Protocol.ReadHello(hello).WantsSingleSocket);
+        var welcome = sessions.HandleDatagram(hello, Phone, 0)!;
+
+        Assert.Equal(Protocol.WelcomeSingleSocket, welcome[7] & Protocol.WelcomeSingleSocket);
+        var s = sessions.Current!;
+        Assert.True(s.Parameters.SingleSocket);
+        Assert.Equal(Phone, s.Video);
+        Assert.Equal(Phone, s.Audio);
+    }
+
+    [Fact]
+    public void Older_phones_keep_their_separate_ports()
+    {
+        var sessions = new SessionManager(new RecordingPad(), Pin, Params);
+        var welcome = sessions.HandleDatagram(Convert.FromHexString("4F44010140E2010028A029A038043C1E02000003"), Phone, 0)!;
+        Assert.Equal(0, welcome[7] & Protocol.WelcomeSingleSocket);
+        var s = sessions.Current!;
+        Assert.False(s.Parameters.SingleSocket);
+        Assert.Equal(new IPEndPoint(Phone.Address, 41000), s.Video);
+        Assert.Equal(new IPEndPoint(Phone.Address, 41001), s.Audio);
+    }
+
+    [Fact]
+    public void Single_socket_without_sound_keeps_audio_off()
+    {
+        var sessions = new SessionManager(new RecordingPad(), Pin, Params);
+        sessions.HandleDatagram(Convert.FromHexString("4F44010140E2010028A0000038043C1E02000013"), Phone, 0); // audio port 0
+        Assert.Equal(0, sessions.Current!.Audio.Port);
+    }
+
+    [Fact]
+    public void Media_goes_out_from_the_shared_socket_marked_and_authenticated()
+    {
+        // Real sockets on loopback: the PC's port-9050 socket and a phone that has only one socket.
+        using var pcSocket = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork, System.Net.Sockets.SocketType.Dgram, System.Net.Sockets.ProtocolType.Udp);
+        pcSocket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        using var phone = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork, System.Net.Sockets.SocketType.Dgram, System.Net.Sockets.ProtocolType.Udp);
+        phone.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        phone.ReceiveTimeout = 2000;
+        var phoneEnd = (IPEndPoint)phone.LocalEndPoint!;
+
+        var hostKeys = new SessionKeys(ClientSecret(), Convert.FromHexString(ClientPublic), Convert.FromHexString(HostPublic));
+        var phoneKeys = ClientKeys();
+        var session = new SessionInfo(phoneEnd, phoneEnd, phoneEnd, 1, Params with { SingleSocket = true });
+        using var sender = new MediaSender(session, 60, hostKeys, pcSocket);
+
+        sender.SendFrame(new byte[300], keyframe: true);
+        sender.SendAudio(new byte[960]);
+
+        var buffer = new byte[4096];
+        EndPoint from = new IPEndPoint(IPAddress.Any, 0);
+        var seen = new HashSet<byte>();
+        for (int i = 0; i < 16 && seen.Count < 2; i++) // a keyframe is several shards (with repair shards), then the audio
+        {
+            int n = phone.ReceiveFrom(buffer, ref from);
+            Assert.Equal(((IPEndPoint)pcSocket.LocalEndPoint!).Port, ((IPEndPoint)from).Port); // from 9050's socket, not a new one
+            var d = buffer.AsSpan(0, n).ToArray();
+            seen.Add(d[2]);
+            var cipher = d[2] == Protocol.TypeSealedVideo ? phoneKeys.Video : phoneKeys.Audio;
+            Assert.NotNull(cipher.Open(d));
+            d[2] = Protocol.TypeSealed; // the lane type is authenticated: relabelling it breaks the packet
+            Assert.Null(cipher.Open(d));
+        }
+        Assert.Equal(new HashSet<byte> { Protocol.TypeSealedVideo, Protocol.TypeSealedAudio }, seen);
+    }
+
+    // ---------------- PC ID lookup and access password ----------------
+
+    private const uint DeviceId = 482_913_075;
+
+    private static (SecureTransport Transport, SessionManager Sessions) HostWithAccess(byte[]? passwordKey)
+    {
+        var (t, s, _) = Host();
+        t.Access = () => new AccessInfo(DeviceId, "GAMING-PC", passwordKey);
+        return (t, s);
+    }
+
+    /// <summary>The phone's hello with the password key after it (PIN field = PasswordPin), encrypted like the phone does.</summary>
+    private static byte[] PasswordHello(byte[] proof)
+    {
+        var hello = Convert.FromHexString("4F440101FFFFFFFF28A029A038043C1E02000003");
+        var prefix = Convert.FromHexString("4F440901" + ClientPublic);
+        var plain = hello.Concat(proof).ToArray();
+        var cipher = new byte[plain.Length];
+        var tag = new byte[16];
+        using var aes = new System.Security.Cryptography.AesGcm(ClientKeys().HelloKey, 16);
+        aes.Encrypt(new byte[12], plain, cipher, tag, prefix);
+        return prefix.Concat(cipher).Concat(tag).ToArray();
+    }
+
+    [Fact]
+    public void Password_key_derivation_matches_the_phone() =>
+        // The same value is asserted by AccessKeyTest.kt.
+        Assert.Equal("04B538AF9BBDF8C8E585834EA1A72E10CCFBF0D8A4387E64DBBBCA791E1407A4", Convert.ToHexString(PcAccess.Derive("correct horse", DeviceId)));
+
+    [Fact]
+    public void The_right_password_connects_without_the_pin()
+    {
+        var key = PcAccess.Derive("correct horse", DeviceId);
+        var (t, s) = HostWithAccess(key);
+        var hello = PasswordHello(key);
+        Assert.Equal(Protocol.SecureHelloPasswordSize, hello.Length);
+        var reply = t.HandleDatagram(hello, Phone, 0)!;
+        Assert.Equal((byte)Protocol.WelcomeStatus.Ok, Welcome(ClientKeys(), reply)[4]);
+        Assert.NotNull(s.Current);
+    }
+
+    [Fact]
+    public void A_wrong_password_or_no_password_set_is_refused()
+    {
+        var (t, s) = HostWithAccess(PcAccess.Derive("correct horse", DeviceId));
+        var reply = t.HandleDatagram(PasswordHello(PcAccess.Derive("wrong horse", DeviceId)), Phone, 0)!;
+        Assert.Equal((byte)Protocol.WelcomeStatus.BadPin, Welcome(ClientKeys(), reply)[4]);
+        Assert.Null(s.Current);
+
+        var (open, openSessions) = HostWithAccess(null); // no password on this PC: only the PIN works
+        reply = open.HandleDatagram(PasswordHello(new byte[PcAccess.ProofSize]), Phone, 0)!;
+        Assert.Equal((byte)Protocol.WelcomeStatus.BadPin, Welcome(ClientKeys(), reply)[4]);
+        Assert.Null(openSessions.Current);
+    }
+
+    [Fact]
+    public void Lookup_answers_its_own_id_or_any_but_only_on_the_local_network()
+    {
+        var (t, _) = HostWithAccess(new byte[PcAccess.ProofSize]);
+        var reply = t.HandleDatagram(Protocol.BuildLookup(DeviceId), Phone, 0)!;
+        // The phone parses these exact bytes (ProtocolTest.kt).
+        Assert.Equal("4F440B0133ABC81C0109" + Convert.ToHexString(System.Text.Encoding.UTF8.GetBytes("GAMING-PC")) + new string('0', 2 * (30 - 9)), Convert.ToHexString(reply));
+        Assert.NotNull(t.HandleDatagram(Protocol.BuildLookup(0), Phone, 0));
+        Assert.Null(t.HandleDatagram(Protocol.BuildLookup(DeviceId + 1), Phone, 0));
+        Assert.Null(t.HandleDatagram(Protocol.BuildLookup(DeviceId), new IPEndPoint(IPAddress.Parse("8.8.8.8"), 40000), 0));
+        Assert.Null(t.HandleDatagram(Protocol.BuildLookup(DeviceId).AsSpan(0, 8), Phone, 0)); // must be padded
+        Assert.NotNull(t.HandleDatagram(Protocol.BuildLookup(DeviceId), new IPEndPoint(IPAddress.Parse("100.101.102.103"), 40000), 0)); // Tailscale
+    }
+
+    [Fact]
+    public void Lookup_names_are_cut_on_whole_characters()
+    {
+        var reply = Protocol.BuildLookupReply(1, new string('é', 20), false); // 2 bytes each: 30 bytes fit 15
+        Assert.Equal(30, reply[9]);
+        Assert.Equal(new string('é', 15), System.Text.Encoding.UTF8.GetString(reply, 10, reply[9]));
+        Assert.Equal("482 913 075", PcAccess.Format(DeviceId));
+    }
+
     [Fact]
     public void Public_key_derivation_matches_the_other_implementations() =>
         Assert.Equal(HostPublic, Convert.ToHexString(GoldenHost().PublicKey));
@@ -438,6 +590,53 @@ public class SessionTests
 
         Assert.Equal(Protocol.BuildPong(42), s.HandleDatagram(ping, Phone, 1));
         Assert.Null(s.HandleDatagram(ping, new IPEndPoint(IPAddress.Parse("192.168.1.99"), 40000), 1));
+    }
+
+    [Fact]
+    public void Prefs_bytes_match_the_phone()
+    {
+        // Same bytes as the phone's ProtocolTest: token 0x1CC8AB33, theme 2 (Violet), changed on the phone.
+        Assert.Equal(Convert.FromHexString("4F440E0133ABC81C0201"), Protocol.BuildPrefs(0x1CC8AB33, 2, true));
+        Assert.Equal(Convert.FromHexString("4F440F010500"), Protocol.BuildPrefsReply(5));
+        var read = Protocol.ReadPrefs(Protocol.BuildPrefs(7, 3, false));
+        Assert.Equal((7u, (byte)3, false), (read.Token, read.Theme, read.ThemeChanged));
+    }
+
+    [Fact]
+    public void Prefs_carry_the_phone_overlay_and_playback_when_it_sends_them()
+    {
+        // Same bytes as the phone's ProtocolTest: overlay on, smooth playback, theme not changed.
+        Assert.Equal(Convert.FromHexString("4F440E0133ABC81C030E"), Protocol.BuildPrefs(0x1CC8AB33, 3, false, overlay: true, smoothPlayback: true));
+        var read = Protocol.ReadPrefs(Convert.FromHexString("4F440E0133ABC81C0305"));
+        Assert.Equal((true, (bool?)false, (bool?)false), (read.ThemeChanged, read.Overlay, read.SmoothPlayback));
+        // Older phones send neither, so the PC leaves its own overlay alone.
+        var old = Protocol.ReadPrefs(Convert.FromHexString("4F440E0133ABC81C0301"));
+        Assert.Null(old.Overlay);
+        Assert.Null(old.SmoothPlayback);
+    }
+
+    [Fact]
+    public void Prefs_are_answered_only_for_the_connected_phone()
+    {
+        var s = new SessionManager(new RecordingPad(), Pin, Params);
+        Protocol.Prefs? seen = null;
+        s.PrefsHandler = p => { seen = p; return p.ThemeChanged ? p.Theme : (byte)4; };
+        uint token = Connect(s);
+
+        Assert.Equal(Protocol.BuildPrefsReply(1), s.HandleDatagram(Protocol.BuildPrefs(token, 1, true), Phone, 1));
+        Assert.Equal(Protocol.BuildPrefsReply(4), s.HandleDatagram(Protocol.BuildPrefs(token, 1, false), Phone, 1));
+        seen = null;
+        Assert.Null(s.HandleDatagram(Protocol.BuildPrefs(token + 1, 1, true), Phone, 1));
+        Assert.Null(s.HandleDatagram(Protocol.BuildPrefs(token, 1, true), new IPEndPoint(IPAddress.Parse("192.168.1.99"), 40000), 1));
+        Assert.Null(seen);
+    }
+
+    [Fact]
+    public void Prefs_without_a_handler_get_no_reply()
+    {
+        var s = new SessionManager(new RecordingPad(), Pin, Params);
+        uint token = Connect(s);
+        Assert.Null(s.HandleDatagram(Protocol.BuildPrefs(token, 1, true), Phone, 1));
     }
 
     [Fact]
@@ -1026,5 +1225,40 @@ public class AudioConverterTests
         AudioConverter.ToStereo16(src, 6, 32, true, dst);
         Assert.Equal(BitConverter.ToInt16(dst, 0), BitConverter.ToInt16(dst, 2));
         Assert.True(BitConverter.ToInt16(dst, 0) > 10000);
+    }
+}
+
+public class SecretVaultTests
+{
+    private static readonly byte[] Key = Enumerable.Range(1, 32).Select(i => (byte)i).ToArray();
+
+    [Fact]
+    public void Protected_secrets_read_back_and_are_not_stored_plain()
+    {
+        string stored = RemoteGameStreamer.Host.Settings.SecretVault.Protect(Key);
+        Assert.StartsWith("dpapi1:", stored);
+        Assert.DoesNotContain(Convert.ToBase64String(Key), stored);
+        Assert.Equal(Key, RemoteGameStreamer.Host.Settings.SecretVault.Unprotect(stored));
+        Assert.False(RemoteGameStreamer.Host.Settings.SecretVault.NeedsUpgrade(stored));
+    }
+
+    [Fact]
+    public void Older_plain_values_still_work_and_upgrade_without_loss()
+    {
+        string old = Convert.ToBase64String(Key);
+        Assert.Equal(Key, RemoteGameStreamer.Host.Settings.SecretVault.Unprotect(old));
+        Assert.True(RemoteGameStreamer.Host.Settings.SecretVault.NeedsUpgrade(old));
+        string upgraded = RemoteGameStreamer.Host.Settings.SecretVault.Upgrade(old)!;
+        Assert.Equal(Key, RemoteGameStreamer.Host.Settings.SecretVault.Unprotect(upgraded));
+        Assert.Null(RemoteGameStreamer.Host.Settings.SecretVault.Upgrade(upgraded)); // already protected: nothing to do
+    }
+
+    [Fact]
+    public void Damaged_or_missing_values_read_as_no_secret()
+    {
+        Assert.Null(RemoteGameStreamer.Host.Settings.SecretVault.Unprotect(null));
+        Assert.Null(RemoteGameStreamer.Host.Settings.SecretVault.Unprotect("dpapi1:AAAA"));
+        Assert.Null(RemoteGameStreamer.Host.Settings.SecretVault.Unprotect("not base64 !"));
+        Assert.Null(RemoteGameStreamer.Host.Settings.SecretVault.Upgrade("not base64 !")); // unreadable: left alone, never replaced
     }
 }

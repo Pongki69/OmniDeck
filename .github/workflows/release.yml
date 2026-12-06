@@ -24,6 +24,19 @@ jobs:
           if ($env:GITHUB_REF_NAME -notmatch '^v\d{1,3}\.\d{1,2}\.\d{1,2}$') { throw "Tag must look like v1.2.3" }
           "VERSION=$($env:GITHUB_REF_NAME.Substring(1))" >> $env:GITHUB_ENV
 
+      - name: Write the phone's Google sign-in settings
+        # The values live in repository secrets (Settings → Secrets and variables → Actions), never in the code.
+        # Without them the phone app would build but say sign-in isn't set up, so stop here instead.
+        env:
+          CLOUD_PROJECT_ID: ${{ secrets.CLOUD_PROJECT_ID }}
+          CLOUD_API_KEY: ${{ secrets.CLOUD_API_KEY }}
+          CLOUD_WEB_CLIENT_ID: ${{ secrets.CLOUD_WEB_CLIENT_ID }}
+        run: |
+          $missing = @('CLOUD_PROJECT_ID', 'CLOUD_API_KEY', 'CLOUD_WEB_CLIENT_ID') | Where-Object { -not [Environment]::GetEnvironmentVariable($_) }
+          if ($missing) { throw "Add these repository secrets, then re-run this job: $($missing -join ', ')" }
+          Set-Content -Path MobileClient/cloud.properties -Encoding utf8 -Value @(
+            "projectId=$env:CLOUD_PROJECT_ID", "apiKey=$env:CLOUD_API_KEY", "webClientId=$env:CLOUD_WEB_CLIENT_ID")
+
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
@@ -101,6 +114,10 @@ jobs:
           Remove-Item $keystore
           if ($built -ne 0) { throw "Android build failed" }
           Copy-Item app/build/outputs/apk/release/app-release.apk ../OmniDeck.apk
+          Remove-Item cloud.properties
+          # The signing certificate's SHA-1 is public; Firebase needs it for Google sign-in in this APK.
+          $apksigner = Get-ChildItem "$env:ANDROID_HOME/build-tools" -Recurse -Filter apksigner.bat | Sort-Object FullName -Descending | Select-Object -First 1
+          & $apksigner.FullName verify --print-certs ../OmniDeck.apk | Select-String 'SHA-1'
 
       - name: Publish release
         env:

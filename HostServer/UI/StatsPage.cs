@@ -42,6 +42,16 @@ public sealed class StatsPage : UserControl
 
         var headline = new DockPanel { Margin = new Thickness(0, 6, 0, 20) };
         var note = new TextBlock { Text = "Counted from the window in front · Anti-cheat safe", Foreground = Forms.Res("Muted"), FontSize = 14, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(16, 0, 8, 5) };
+        // The stats file: keep a copy, or bring history from another PC or the phone.
+        var transfer = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(12, 0, 0, 0) };
+        var exportButton = new Button { Content = "Export", Style = Forms.StyleOf("Ghost"), Margin = new Thickness(0, 0, 8, 0), ToolTip = "Save every game and session to a JSON file" };
+        exportButton.Click += (_, _) => StatsTransfer.Export(Window.GetWindow(this), _app);
+        var importButton = new Button { Content = "Import", Style = Forms.StyleOf("Ghost"), ToolTip = "Add the history from a saved stats file" };
+        importButton.Click += (_, _) => StatsTransfer.Import(Window.GetWindow(this), _app);
+        transfer.Children.Add(exportButton);
+        transfer.Children.Add(importButton);
+        DockPanel.SetDock(transfer, Dock.Right);
+        headline.Children.Add(transfer);
         DockPanel.SetDock(note, Dock.Right);
         headline.Children.Add(note);
         headline.Children.Add(new TextBlock { Text = "Your playtime, ranked.", Foreground = Forms.Res("Text"), FontSize = 30, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
@@ -71,7 +81,7 @@ public sealed class StatsPage : UserControl
 
         var how = new Border
         {
-            Background = Forms.Res("AccentContainer"), BorderBrush = new SolidColorBrush(Color.FromArgb(0x33, 0x78, 0xF0, 0xC8)), BorderThickness = new Thickness(1),
+            Background = Forms.Res("AccentContainer"), BorderBrush = new SolidColorBrush(Theme.A(0x33)), BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(16), Padding = new Thickness(26, 20, 26, 20), Margin = new Thickness(0, 22, 0, 0),
             Child = Stack(
                 new TextBlock { Text = "HOW IT'S MEASURED", Foreground = Forms.Res("AccentText"), FontSize = 11.5, FontWeight = FontWeights.Bold },
@@ -220,7 +230,7 @@ public sealed class StatsPage : UserControl
                 Background = b.Seconds <= 0 ? Forms.Res("CardRaised") : Forms.Res(i == top ? "Accent" : "AccentSoft"),
                 ToolTip = $"{(b.Label.Length > 0 ? b.Label : "")} {PlayStats.Format(b.Seconds)}".Trim(),
             };
-            if (b.Seconds > 0 && i != top) bar.BorderBrush = new SolidColorBrush(Color.FromArgb(0x66, 0x78, 0xF0, 0xC8));
+            if (b.Seconds > 0 && i != top) bar.BorderBrush = new SolidColorBrush(Theme.A(0x66));
             if (b.Seconds > 0 && i != top) bar.BorderThickness = new Thickness(1, 1, 1, 0);
             var label = new TextBlock { Text = b.Label, Foreground = Forms.Res("Muted"), FontSize = 11.5, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom };
             Grid.SetColumn(bar, i);
@@ -309,10 +319,10 @@ public sealed class StatsPage : UserControl
         {
             Height = 14, CornerRadius = new CornerRadius(7), HorizontalAlignment = HorizontalAlignment.Left,
             Background = leader
-                ? new LinearGradientBrush(Color.FromRgb(0x4F, 0xD8, 0xB0), Color.FromRgb(0x78, 0xF0, 0xC8), 0)
-                : new LinearGradientBrush(Color.FromArgb(0x66, 0x78, 0xF0, 0xC8), Color.FromArgb(0xA6, 0x78, 0xF0, 0xC8), 0),
+                ? new LinearGradientBrush(Theme.Shade(0.12), Theme.Accent, 0)
+                : new LinearGradientBrush(Theme.A(0x66), Theme.A(0xA6), 0),
         };
-        if (leader) fill.Effect = new System.Windows.Media.Effects.DropShadowEffect { Color = Color.FromRgb(0x78, 0xF0, 0xC8), BlurRadius = 12, ShadowDepth = 0, Opacity = 0.35 };
+        if (leader) fill.Effect = new System.Windows.Media.Effects.DropShadowEffect { Color = Theme.Accent, BlurRadius = 12, ShadowDepth = 0, Opacity = 0.35 };
         var bar = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 7, 0, 0) };
         bar.Children.Add(fill);
         bar.Children.Add(time);

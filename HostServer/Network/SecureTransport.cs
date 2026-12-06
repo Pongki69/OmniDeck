@@ -67,10 +67,11 @@ public sealed class StreamCipher
 
     public StreamCipher(byte[] key) => _aes = new AesGcm(key, TagSize);
 
-    public int Seal(ReadOnlySpan<byte> inner, Span<byte> output)
+    /// <param name="type">The header type: TypeSealed, or TypeSealedVideo / TypeSealedAudio in single-socket mode. It is authenticated.</param>
+    public int Seal(ReadOnlySpan<byte> inner, Span<byte> output, byte type = Protocol.TypeSealed)
     {
         ulong counter = ++_counter;
-        Protocol.WriteHeader(output, Protocol.TypeSealed);
+        Protocol.WriteHeader(output, type);
         BinaryPrimitives.WriteUInt64LittleEndian(output[4..], counter);
 
         Span<byte> nonce = stackalloc byte[12];
@@ -156,6 +157,9 @@ public sealed class SecureTransport
         _sessions = sessions;
     }
 
+    /// <summary>This PC's ID, name and password key, read for each lookup and hello. Null answers no lookups.</summary>
+    public Func<AccessInfo?>? Access { get; set; }
+
     /// <summary>The keys of the handshake being processed. Read during SessionStarted, on the same thread.</summary>
     public SessionKeys? HandshakeKeys { get; private set; }
 
@@ -169,8 +173,11 @@ public sealed class SecureTransport
             case Protocol.TypeKeyRequest when d.Length == Protocol.KeyRequestSize:
                 return Protocol.BuildKeyReply(_identity.PublicKey);
 
-            case Protocol.TypeSecureHello when d.Length == Protocol.SecureHelloSize:
+            case Protocol.TypeSecureHello when d.Length is Protocol.SecureHelloSize or Protocol.SecureHelloPasswordSize:
                 return HandleSecureHello(d, from, nowMs);
+
+            case Protocol.TypeLookup when d.Length == Protocol.LookupSize:
+                return HandleLookup(d, from);
 
             case Protocol.TypeSealed:
                 if (_active is not { } a || !a.From.Equals(from)) return null;
@@ -193,14 +200,14 @@ public sealed class SecureTransport
         if (_seenHellos.TryGetValue(clientKey, out var first) && !first.Equals(from)) return null;
 
         SessionKeys keys;
-        byte[] hello = new byte[Protocol.HelloSize];
+        int aadSize = Protocol.HeaderSize + HostIdentity.PublicKeySize;
+        byte[] inner = new byte[d.Length - aadSize - 16];
         try
         {
             keys = _active is { } current && current.ClientKey == clientKey ? current.Keys : DeriveKeys(clientPublic);
 
-            int aadSize = Protocol.HeaderSize + HostIdentity.PublicKeySize;
             using var aes = new AesGcm(keys.HelloKey, 16);
-            aes.Decrypt(new byte[12], d.Slice(aadSize, Protocol.HelloSize), d.Slice(aadSize + Protocol.HelloSize, 16), hello, d[..aadSize]);
+            aes.Decrypt(new byte[12], d.Slice(aadSize, inner.Length), d.Slice(aadSize + inner.Length, 16), inner, d[..aadSize]);
         }
         catch (CryptographicException)
         {
@@ -208,7 +215,11 @@ public sealed class SecureTransport
         }
 
         HandshakeKeys = keys;
-        var welcome = _sessions.HandleDatagram(hello, from, nowMs);
+        var hello = inner.AsSpan(0, Protocol.HelloSize);
+        // A phone with the access password sends its derived key after the hello, instead of the PIN.
+        bool passwordAccepted = inner.Length > Protocol.HelloSize
+            && PcAccess.Matches(Access?.Invoke()?.PasswordKey, inner.AsSpan(Protocol.HelloSize));
+        var welcome = _sessions.HandleDatagram(hello, from, nowMs, passwordAccepted);
         if (welcome == null) return null;
 
         if (welcome[4] == (byte)Protocol.WelcomeStatus.Ok)
@@ -217,6 +228,15 @@ public sealed class SecureTransport
             _active = new Active(from, clientKey, keys);
         }
         return keys.Control.Seal(welcome);
+    }
+
+    /// <summary>"Who is OmniDeck PC 482 913 075?" (or, with ID 0, "which OmniDeck PCs are here?"), from the local network only.</summary>
+    private byte[]? HandleLookup(ReadOnlySpan<byte> d, IPEndPoint from)
+    {
+        if (!PcAccess.IsLocal(from.Address) || Access?.Invoke() is not { DeviceId: > 0 } info) return null;
+        uint wanted = Protocol.ReadLookup(d);
+        if (wanted != 0 && wanted != info.DeviceId) return null;
+        return Protocol.BuildLookupReply(info.DeviceId, info.Name, info.PasswordKey != null);
     }
 
     private SessionKeys DeriveKeys(ReadOnlySpan<byte> clientPublic)

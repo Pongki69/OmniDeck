@@ -70,6 +70,11 @@ public sealed class GameEntry
     /// <summary>The game's program. Also used to spot the game running.</summary>
     public string? ExePath { get; set; }
     public string? Arguments { get; set; }
+    /// <summary>
+    /// A launcher program to start instead of <see cref="ExePath"/>, for games that must be opened through one.
+    /// The game's own program is still what counts as playing; the launcher never does.
+    /// </summary>
+    public string? LauncherPath { get; set; }
     /// <summary>A launcher link such as steam://rungameid/570. Used instead of <see cref="ExePath"/> to start the game.</summary>
     public string? LaunchUri { get; set; }
     /// <summary>Any program running from inside this folder counts as the game (used for Steam and Epic games).</summary>
@@ -189,11 +194,32 @@ public sealed class GameLibrary
                     || (g.ExePath != null && string.Equals(e.ExePath, g.ExePath, StringComparison.OrdinalIgnoreCase))
                     || (g.InstallDir != null && string.Equals(e.InstallDir, g.InstallDir, StringComparison.OrdinalIgnoreCase)));
                 if (known) continue;
+                // A game restored from a stats file has its history but no program yet: the scan fills it in.
+                var restored = _games.FirstOrDefault(e => e.ExePath == null && e.InstallDir == null && e.LaunchUri == null
+                    && string.Equals(e.Name.Trim(), g.Name.Trim(), StringComparison.OrdinalIgnoreCase));
+                if (restored != null)
+                {
+                    restored.Source = g.Source;
+                    restored.ExePath = g.ExePath;
+                    restored.Arguments = g.Arguments;
+                    restored.LaunchUri = g.LaunchUri;
+                    restored.InstallDir = g.InstallDir;
+                    restored.CoverPath ??= g.CoverPath;
+                    continue;
+                }
                 _games.Add(g);
                 added++;
             }
         });
         return added;
+    }
+
+    /// <summary>Merges a stats file into the library and saves (see <see cref="Cloud.StatsFile.MergeInto"/>).</summary>
+    public Cloud.StatsImportResult ImportStats(Cloud.StatsDocument doc)
+    {
+        Cloud.StatsImportResult result = default;
+        Mutate(() => result = Cloud.StatsFile.MergeInto(_games, doc));
+        return result;
     }
 
     public void RecordSession(string id, PlaySession session) => Update(id, g =>

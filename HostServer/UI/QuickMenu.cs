@@ -49,7 +49,7 @@ public sealed class QuickMenu : Border
         var head = new DockPanel { Margin = new Thickness(6, 0, 0, 18) };
         // With a controller: the Y / B hint. With a mouse: a plain Close button instead.
         var close = new Grid { VerticalAlignment = VerticalAlignment.Center };
-        var prompt = PadGlyphs.Prompt("Y B", "Close");
+        var prompt = PadGlyphs.Prompt($"Y {PadGlyphs.BackToken}", "Close");
         prompt.Margin = new Thickness(0);
         close.Children.Add(prompt);
         var closeButton = PadGlyphs.MouseOnly(Forms.Button("Close", () => Requested?.Invoke(QuickAction.Close), style: "Ghost", glyph: ""));
@@ -78,7 +78,7 @@ public sealed class QuickMenu : Border
 
         _pair = Forms.MenuRow("Connect phone", "Pair now", () => Requested?.Invoke(QuickAction.OpenStream), "→");
         _pin = Forms.MenuRow("Copy PIN", "------", () => Requested?.Invoke(QuickAction.CopyPin), "");
-        _quality = Forms.MenuRow("Stream quality", "", CycleQuality, "›", "");
+        _quality = Forms.MenuRow("Stream quality", "", () => Toast.Show("Change it in the phone app: Settings › Video"), "", "");
         _mouseKeyboard = Forms.MenuRow("Mouse & keyboard", "", () => Requested?.Invoke(QuickAction.ToggleMouseKeyboard), "›",
             "Lets the phone use this PC's mouse and keyboard");
 
@@ -109,8 +109,8 @@ public sealed class QuickMenu : Border
         var scroll = new ScrollViewer { Content = list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false, Margin = new Thickness(0, 6, -10, 0), Padding = new Thickness(0, 0, 10, 0) };
 
         var footer = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(6, 14, 0, 0) };
-        footer.Children.Add(PadGlyphs.Prompt("A", "Select"));
-        footer.Children.Add(PadGlyphs.Prompt("B", "Close"));
+        footer.Children.Add(PadGlyphs.Prompt(PadGlyphs.OkToken, "Select"));
+        footer.Children.Add(PadGlyphs.Prompt(PadGlyphs.BackToken, "Close"));
 
         var root = new DockPanel();
         DockPanel.SetDock(head, Dock.Top);
@@ -231,9 +231,9 @@ public sealed class QuickMenu : Border
 
     private void ShowOptions()
     {
-        var preset = QualityPresets.Detect(Settings.DefaultProfile);
-        _quality.Show(QualityPresets.Label(preset), highlight: preset != QualityPreset.PhoneDecides);
-        _quality.Hint!.Text = QualityPresets.Describe(preset) + ". Applies at the next connection.";
+        var last = Settings.LastPhoneRequest;
+        _quality.Show(last == null ? "Phone decides" : $"{(last.MaxHeight is 0 or >= 2160 ? "Native" : $"{last.MaxHeight}p")} · {last.Fps} FPS", highlight: false);
+        _quality.Hint!.Text = "Set in the phone app. OmniDeck follows it.";
         _mouseKeyboard.Show(_engine.RemoteInputAllowed ? "On" : "Off", _engine.RemoteInputAllowed);
 
         var vdd = DisplayControl.FindVirtualDisplay();
@@ -261,13 +261,6 @@ public sealed class QuickMenu : Border
         if (appOptions) Requested?.Invoke(QuickAction.OptionsChanged);
     }
 
-    private void CycleQuality()
-    {
-        var next = QualityPresets.Next(QualityPresets.Detect(Settings.DefaultProfile));
-        QualityPresets.Apply(Settings.DefaultProfile, next);
-        Save();
-        Toast.Show($"Stream quality: {QualityPresets.Label(next)}");
-    }
 
     private void ToggleVirtualDisplay()
     {

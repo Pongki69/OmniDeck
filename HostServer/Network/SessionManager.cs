@@ -46,17 +46,24 @@ public sealed class SessionManager
     {
     }
 
+    /// <summary>
+    /// Answers a phone's shared preferences with the theme both should use (the phone's when it changed there,
+    /// otherwise the PC's). Raised on the network thread; may be retried, so it must be idempotent.
+    /// </summary>
+    public Func<Protocol.Prefs, byte>? PrefsHandler { get; set; }
+
     public SessionInfo? Current { get { lock (_lock) return _session; } }
 
     /// <summary>Handles one datagram. Returns a reply to send to <paramref name="from"/>, or null.</summary>
-    public byte[]? HandleDatagram(ReadOnlySpan<byte> d, IPEndPoint from, long nowMs)
+    /// <param name="passwordAccepted">The encrypted hello carried this PC's access password, so no PIN is needed.</param>
+    public byte[]? HandleDatagram(ReadOnlySpan<byte> d, IPEndPoint from, long nowMs, bool passwordAccepted = false)
     {
         if (!Protocol.HasHeader(d)) return null;
 
         switch (d[2])
         {
             case Protocol.TypeHello when d.Length == Protocol.HelloSize:
-                return HandleHello(Protocol.ReadHello(d), from, nowMs);
+                return HandleHello(Protocol.ReadHello(d), from, nowMs, passwordAccepted);
 
             case Protocol.TypeInput when d.Length == Protocol.InputSize:
                 HandleInput(d, from, nowMs);
@@ -77,12 +84,22 @@ public sealed class SessionManager
                 }
                 return Protocol.BuildPong(Protocol.ReadSeq(d));
 
+            case Protocol.TypePrefs when d.Length == Protocol.PrefsSize:
+                var prefs = Protocol.ReadPrefs(d);
+                lock (_lock)
+                {
+                    if (_session is not { } s || !s.Control.Equals(from) || prefs.Token != s.Token) return null;
+                    _lastPacketMs = nowMs;
+                }
+                // Outside the lock: the handler saves settings. Without one, there is nothing to share.
+                return PrefsHandler is { } handler ? Protocol.BuildPrefsReply(handler(prefs)) : null;
+
             default:
                 return null;
         }
     }
 
-    private byte[] HandleHello(Protocol.Hello hello, IPEndPoint from, long nowMs)
+    private byte[] HandleHello(Protocol.Hello hello, IPEndPoint from, long nowMs, bool passwordAccepted)
     {
         SessionInfo? ended = null, started = null;
         byte[] reply;
@@ -93,13 +110,13 @@ public sealed class SessionManager
             if (_failures.TryGetValue(from.Address, out var f) && f.LockedUntil > nowMs)
                 return Protocol.BuildWelcome(Protocol.WelcomeStatus.Locked, 0, parameters);
 
-            if (hello.Pin != _pin)
+            if (!passwordAccepted && hello.Pin != _pin)
             {
                 int failures = (f.LockedUntil != 0 ? 0 : f.Failures) + 1;
                 _failures[from.Address] = failures >= MaxPinFailures ? (0, nowMs + LockoutMs) : (failures, 0);
                 AppLog.Warn(failures >= MaxPinFailures
                     ? $"Too many wrong PINs from {from.Address}. Locked out for {LockoutMs / 1000} seconds."
-                    : $"Wrong PIN from {from.Address}.");
+                    : hello.Pin == Protocol.PasswordPin ? $"Wrong password from {from.Address}." : $"Wrong PIN from {from.Address}.");
                 return Protocol.BuildWelcome(Protocol.WelcomeStatus.BadPin, 0, parameters);
             }
 
@@ -108,8 +125,12 @@ public sealed class SessionManager
             if (_session is { } s && !s.Control.Address.Equals(from.Address))
                 return Protocol.BuildWelcome(Protocol.WelcomeStatus.Busy, 0, parameters);
 
-            var video = new IPEndPoint(from.Address, hello.VideoPort);
-            var audio = new IPEndPoint(from.Address, hello.AudioPort);
+            // Single-socket phones get video and audio on the socket they talk from (all that survives a router);
+            // older phones on the separate ports they named. Audio port 0 still means "no sound".
+            bool single = hello.WantsSingleSocket;
+            parameters = parameters with { SingleSocket = single };
+            var video = single ? from : new IPEndPoint(from.Address, hello.VideoPort);
+            var audio = single ? (hello.AudioPort != 0 ? from : new IPEndPoint(from.Address, 0)) : new IPEndPoint(from.Address, hello.AudioPort);
 
             if (_session is { } same && same.Control.Equals(from) && same.Video.Equals(video) && same.Audio.Equals(audio))
             {

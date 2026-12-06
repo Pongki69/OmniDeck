@@ -37,7 +37,7 @@ public sealed class SecureDesktopCard : ContentControl
             HelperStatus.Ready when _client!.SecureActive => ("Showing a security prompt", Tone.Accent,
                 "A UAC prompt or the lock screen is up. It's being streamed to your phone, and you can answer it there."),
             HelperStatus.Ready => ("Ready", Tone.Success,
-                "UAC prompts and the lock screen will appear on your phone, and you can answer them from there."),
+                "The phone's mouse and keyboard work in admin windows such as Task Manager, and UAC prompts and the lock screen appear on your phone so you can answer them there."),
             HelperStatus.Starting => ("Starting", Tone.Warning,
                 "The helper service is running and is starting its part in your Windows session."),
             HelperStatus.Stopped => ("Stopped", Tone.Warning,
@@ -45,7 +45,7 @@ public sealed class SecureDesktopCard : ContentControl
             HelperStatus.NeedsApproval => ("Needs approval", Tone.Warning,
                 "OmniDeck changed since the helper was set up (usually after an update), so the helper won't take orders from it until you approve this version."),
             _ => ("Not installed", Tone.Neutral,
-                "Windows hides UAC prompts and the lock screen from normal apps, so your phone shows a paused picture until they close. The helper is a small Windows service that can show them and type on them, like other remote desktop tools do."),
+                "Windows blocks the phone's mouse and keyboard in windows that run as administrator (Task Manager, Registry Editor, some games), and hides UAC prompts and the lock screen. The helper is a small Windows service that gets around this, like RustDesk and AnyDesk do."),
         };
 
         var buttons = new List<UIElement>();
@@ -79,10 +79,10 @@ public sealed class SecureDesktopCard : ContentControl
             items.Add(Forms.Callout(WarningGlyph, $"The helper said: {why}.", Tone.Warning));
         items.Add(Forms.Callout(ShieldGlyph,
             "Installing, approving or removing asks Windows for administrator approval. Windows' own UAC settings aren't changed: prompts still appear on the secure desktop as usual. " +
-            "The helper only captures and types while a secure screen is showing, and only for this approved copy of OmniDeck.",
+            "The helper only acts while a secure screen is showing or an admin window has the focus or the mouse, and only for this approved copy of OmniDeck.",
             Tone.Accent, buttons.ToArray()));
 
-        Content = Forms.Card("UAC prompts and lock screen", "Secure Desktop Helper", items.ToArray());
+        Content = Forms.Card("Admin windows, UAC prompts and lock screen", "Secure Desktop Helper", items.ToArray());
     }
 
     private Button Disable(Button b)

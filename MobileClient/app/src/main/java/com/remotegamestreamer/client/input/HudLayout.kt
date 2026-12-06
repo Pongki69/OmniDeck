@@ -2,7 +2,7 @@ package com.remotegamestreamer.client.input
 
 import java.util.Base64
 
-enum class ControlKind { BIT, LEFT_TRIGGER, RIGHT_TRIGGER, TOUCHPAD_TOGGLE, KEYBOARD, CAMERA_SENSITIVITY, STICK, RIGHT_STICK, GROUP_TOGGLE, HUD_TOGGLE, LAYOUT_EDIT }
+enum class ControlKind { BIT, LEFT_TRIGGER, RIGHT_TRIGGER, TOUCHPAD_TOGGLE, KEYBOARD, PC_KEYS, CAMERA_SENSITIVITY, STICK, RIGHT_STICK, GROUP_TOGGLE, HUD_TOGGLE, LAYOUT_EDIT }
 
 class ControlSpec(
     val id: String,
@@ -41,8 +41,10 @@ object HudCatalog {
         bit("guide", "Guide", ControllerState.GUIDE, 0.50f, 0.28f, 24f),
         ControlSpec("pad", "Mouse", ControlKind.TOUCHPAD_TOGGLE, 0, 0.50f, 0.42f, 24f),
         ControlSpec("kbd", "Keyboard", ControlKind.KEYBOARD, 0, 0.40f, 0.28f, 24f),
+        // Keys a phone keyboard lacks (F1 to F12, Esc, Ctrl, Alt…), without opening the phone keyboard.
+        ControlSpec("pckeys", "Fn", ControlKind.PC_KEYS, 0, 0.40f, 0.40f, 24f),
         ControlSpec("sens", "Sens", ControlKind.CAMERA_SENSITIVITY, 0, 0.60f, 0.28f, 24f),
-        ControlSpec("edit", "Edit layout", ControlKind.LAYOUT_EDIT, 0, 0.50f, 0.06f, 20f),
+        ControlSpec("edit", "Settings", ControlKind.LAYOUT_EDIT, 0, 0.50f, 0.06f, 20f),
         ControlSpec("hud", "", ControlKind.HUD_TOGGLE, 0, 0.40f, 0.94f, 27f),
         ControlSpec("more", "", ControlKind.GROUP_TOGGLE, 0, 0.93f, 0.88f, 27f),
         ControlSpec("drawer2", "", ControlKind.GROUP_TOGGLE, 0, 0.07f, 0.84f, 27f),
@@ -260,7 +262,7 @@ class HudLayout {
     fun applyPreset(preset: Int) {
         reset()
         when (preset) {
-            PRESET_COMPACT -> listOf("dleft", "dup", "ddown", "dright", "guide", "l3", "r3", "pad", "kbd", "sens").forEach { placement(it).visible = false }
+            PRESET_COMPACT -> listOf("dleft", "dup", "ddown", "dright", "guide", "l3", "r3", "pad", "kbd", "pckeys", "sens").forEach { placement(it).visible = false }
             PRESET_LEFT_HANDED -> for (control in HudCatalog.controls) {
                 val p = placement(control.id)
                 p.fx = 1f - p.fx

@@ -125,6 +125,8 @@ class TouchHudOverlay(
 
     /** Called when the player lifts their finger off the Kbd button. */
     var onKeyboardRequested: (() -> Unit)? = null
+    /** The "Fn" control: show or hide the PC keys toolbar (F1 to F12 and the rest) on its own. */
+    var onPcKeysRequested: (() -> Unit)? = null
 
     /** Called when the player lifts their finger off the Sens button. */
     var onCameraSensitivityRequested: (() -> Unit)? = null
@@ -135,7 +137,7 @@ class TouchHudOverlay(
     /** The Mouse button was tapped but the PC hasn't allowed mouse and keyboard from the phone. */
     var onRemoteInputUnavailable: (() -> Unit)? = null
 
-    /** Tapping the Edit layout button asks the host screen to open the full layout editor. */
+    /** Tapping the Settings (pencil) button asks the host screen to open Settings over the stream. */
     var onFullEditorRequested: (() -> Unit)? = null
     var onPreviewScreenScaleChanged: ((Int) -> Unit)? = null
 
@@ -261,6 +263,52 @@ class TouchHudOverlay(
     private var mouseY = 0f
     private var leftClickUntil = 0L
     private var rightClickUntil = 0L
+    /** The left button is held down by a gesture (hold, or tap-then-drag) until the finger lifts. */
+    private var leftHeld = false
+
+    /**
+     * How one finger works as a mouse.
+     * Mouse: tap = left click, double-tap = right click, touch and hold = hold the left button (drag).
+     * Trackpad (like a laptop): tap = click, double-tap = double-click, tap then drag = drag.
+     * Both: drag moves the pointer and a two-finger tap right-clicks.
+     */
+    var trackpadStyle = false
+        set(value) {
+            field = value
+            cancelPadGestures()
+            invalidate()
+        }
+
+    /** A tap waiting to see whether a second one makes it a double-tap (Mouse style). */
+    private val pendingLeftClick = Runnable { click(right = false) }
+    private var lastPadTapUpTime = 0L
+    private var lastPadTapX = 0f
+    private var lastPadTapY = 0f
+    /** Trackpad style: this touch began right after a tap, so dragging it holds the left button. */
+    private var padTapDrag = false
+    private val holdToDrag = Runnable {
+        val track = tracks.values.firstOrNull { it.target == Target.PAD } ?: return@Runnable
+        if (padPointers() != 1 || track.moved || trackpadStyle) return@Runnable
+        removeCallbacks(pendingLeftClick)
+        synchronized(this) { leftHeld = true }
+        padHoldStarted = true
+        performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+        invalidate()
+    }
+    private var padHoldStarted = false
+
+    private fun click(right: Boolean) {
+        val until = SystemClock.uptimeMillis() + CLICK_HOLD_MS
+        synchronized(this) { if (right) rightClickUntil = until else leftClickUntil = until }
+    }
+
+    private fun cancelPadGestures() {
+        removeCallbacks(pendingLeftClick)
+        removeCallbacks(holdToDrag)
+        padTapDrag = false
+        padHoldStarted = false
+        synchronized(this) { leftHeld = false }
+    }
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -337,7 +385,7 @@ class TouchHudOverlay(
             out.mouseDeltaY = InputNormalizer.clampToShort(dy)
 
             var mouse = 0
-            if (now < leftClickUntil) mouse = mouse or ControllerState.MOUSE_LEFT
+            if (now < leftClickUntil || leftHeld) mouse = mouse or ControllerState.MOUSE_LEFT
             if (now < rightClickUntil) mouse = mouse or ControllerState.MOUSE_RIGHT
             out.mouseButtons = mouse
         }
@@ -498,6 +546,14 @@ class TouchHudOverlay(
                 if (padPointers() == 1) {
                     padPeakPointers = 0
                     padDragged = false
+                    padHoldStarted = false
+                    val soonAfterTap = e.eventTime - lastPadTapUpTime <= DOUBLE_TAP_MS &&
+                        abs(x - lastPadTapX) <= DOUBLE_TAP_SLOP_DP * density && abs(y - lastPadTapY) <= DOUBLE_TAP_SLOP_DP * density
+                    padTapDrag = trackpadStyle && soonAfterTap
+                    if (!trackpadStyle) postDelayed(holdToDrag, HOLD_TO_DRAG_MS)
+                } else {
+                    // A second finger: a two-finger tap, never a hold or a drag.
+                    removeCallbacks(holdToDrag)
                 }
                 padPeakPointers = maxOf(padPeakPointers, padPointers())
             }
@@ -544,9 +600,12 @@ class TouchHudOverlay(
             Target.PAD -> {
                 val dx = x - track.lastX
                 val dy = y - track.lastY
-                if (abs(x - track.downX) > TAP_SLOP_DP * density || abs(y - track.downY) > TAP_SLOP_DP * density) {
+                if (!track.moved && (abs(x - track.downX) > TAP_SLOP_DP * density || abs(y - track.downY) > TAP_SLOP_DP * density)) {
                     track.moved = true
                     padDragged = true
+                    removeCallbacks(holdToDrag)
+                    // Trackpad: tap, then touch again and drag = hold the left button while dragging.
+                    if (padTapDrag && padPointers() == 1) synchronized(this) { leftHeld = true }
                 }
                 if (padPointers() == 1) {
                     synchronized(this) {
@@ -573,6 +632,7 @@ class TouchHudOverlay(
                 if (!cancelled) {
                     when (track.button.spec.kind) {
                         ControlKind.KEYBOARD -> onKeyboardRequested?.invoke()
+                        ControlKind.PC_KEYS -> onPcKeysRequested?.invoke()
                         ControlKind.CAMERA_SENSITIVITY -> onCameraSensitivityRequested?.invoke()
                         ControlKind.LAYOUT_EDIT -> onFullEditorRequested?.invoke()
                         ControlKind.HUD_TOGGLE -> {
@@ -603,12 +663,36 @@ class TouchHudOverlay(
                 rightStickOut[1] = 0
             }
             Target.PAD -> {
-                val quick = eventTime - track.downTime <= TAP_MAX_MS
-                if (padPointers() == 0 && !padDragged && quick && !cancelled) {
-                    val until = eventTime + CLICK_HOLD_MS
-                    synchronized(this) {
-                        if (padPeakPointers >= 2) rightClickUntil = until else leftClickUntil = until
+                removeCallbacks(holdToDrag)
+                if (padPointers() == 0) {
+                    val wasHeld = leftHeld
+                    synchronized(this) { leftHeld = false }
+                    val quick = eventTime - track.downTime <= TAP_MAX_MS
+                    val tap = !padDragged && quick && !cancelled && !wasHeld && !padHoldStarted
+                    when {
+                        !tap -> lastPadTapUpTime = 0L
+                        padPeakPointers >= 2 -> { click(right = true); lastPadTapUpTime = 0L }
+                        trackpadStyle -> {
+                            click(right = false) // a second quick tap is a second click: a double-click
+                            lastPadTapUpTime = if (padTapDrag) 0L else eventTime
+                            lastPadTapX = track.downX
+                            lastPadTapY = track.downY
+                        }
+                        eventTime - lastPadTapUpTime <= DOUBLE_TAP_MS -> {
+                            // Mouse style: the second tap of a double-tap. The first never clicked.
+                            removeCallbacks(pendingLeftClick)
+                            click(right = true)
+                            lastPadTapUpTime = 0L
+                        }
+                        else -> {
+                            lastPadTapUpTime = eventTime
+                            lastPadTapX = track.downX
+                            lastPadTapY = track.downY
+                            postDelayed(pendingLeftClick, DOUBLE_TAP_MS)
+                        }
                     }
+                    padTapDrag = false
+                    padHoldStarted = false
                 }
             }
             Target.CAMERA -> Unit
@@ -624,11 +708,14 @@ class TouchHudOverlay(
             ControlKind.GROUP_TOGGLE -> animateDrawer(!(drawerOpen && expandedDrawerId == b.spec.id), b.spec.id)
             ControlKind.HUD_TOGGLE -> Unit
             ControlKind.RIGHT_STICK -> Unit
-            ControlKind.TOUCHPAD_TOGGLE -> if (touchpadAvailable) touchpadMode = !touchpadMode else onRemoteInputUnavailable?.invoke()
+            ControlKind.TOUCHPAD_TOGGLE -> if (touchpadAvailable) {
+                touchpadMode = !touchpadMode
+                cancelPadGestures()
+            } else onRemoteInputUnavailable?.invoke()
             ControlKind.LEFT_TRIGGER -> synchronized(this) { leftTrigger = 255 }
             ControlKind.RIGHT_TRIGGER -> synchronized(this) { rightTrigger = 255 }
             ControlKind.BIT -> synchronized(this) { buttonsMask = buttonsMask or b.spec.bit }
-            ControlKind.KEYBOARD, ControlKind.CAMERA_SENSITIVITY, ControlKind.STICK, ControlKind.LAYOUT_EDIT -> Unit
+            ControlKind.KEYBOARD, ControlKind.PC_KEYS, ControlKind.CAMERA_SENSITIVITY, ControlKind.STICK, ControlKind.LAYOUT_EDIT -> Unit
         }
     }
 
@@ -642,7 +729,7 @@ class TouchHudOverlay(
             ControlKind.LEFT_TRIGGER -> synchronized(this) { leftTrigger = 0 }
             ControlKind.RIGHT_TRIGGER -> synchronized(this) { rightTrigger = 0 }
             ControlKind.BIT -> synchronized(this) { buttonsMask = buttonsMask and b.spec.bit.inv() }
-            ControlKind.TOUCHPAD_TOGGLE, ControlKind.KEYBOARD, ControlKind.CAMERA_SENSITIVITY, ControlKind.STICK, ControlKind.LAYOUT_EDIT -> Unit
+            ControlKind.TOUCHPAD_TOGGLE, ControlKind.KEYBOARD, ControlKind.PC_KEYS, ControlKind.CAMERA_SENSITIVITY, ControlKind.STICK, ControlKind.LAYOUT_EDIT -> Unit
         }
     }
 
@@ -950,7 +1037,14 @@ class TouchHudOverlay(
         if (!hudHidden && !touchDragCameraEnabled && rightStick.place.visible) drawRightStick(canvas)
 
         if (touchpadMode) {
-            canvas.drawText("Touchpad: drag to move, tap to click, two-finger tap to right-click", width / 2f, height - 16f * density, text)
+            canvas.drawText(
+                when {
+                    leftHeld -> "Holding the left button: drag, then lift to let go"
+                    trackpadStyle -> "Trackpad: drag to move · tap to click · tap then drag to drag · two fingers to right-click"
+                    else -> "Mouse: drag to move · tap to click · double-tap to right-click · hold to drag"
+                },
+                width / 2f, height - 16f * density, text,
+            )
             return
         }
 
@@ -1380,6 +1474,9 @@ class TouchHudOverlay(
         const val TAP_SLOP_DP = 10f
         const val TAP_MAX_MS = 250L
         const val CLICK_HOLD_MS = 40L
+        const val DOUBLE_TAP_MS = 280L
+        const val DOUBLE_TAP_SLOP_DP = 40f
+        const val HOLD_TO_DRAG_MS = 450L
         const val HUD_LONG_PRESS_MS = 550L
         const val HUD_ICON_VISIBLE_MS = 1_000L
         const val HUD_ICON_FADE_MS = 350L

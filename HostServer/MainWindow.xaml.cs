@@ -117,6 +117,8 @@ public partial class MainWindow : Window
         _settings.ExportDiagnosticsRequested += ExportDiagnostics;
         _settings.CheckUpdatesRequested += () => _ = CheckForUpdateAsync(reportResult: true);
         _settings.PairPhoneRequested += () => ShowPage(NavStream);
+        _settings.RestartRequested += () => { App.RestartRequested = true; Quit(); };
+        _settings.IntroRequested += PlayIntro;
 
         foreach (var entry in AppLog.Snapshot()) AddRow(entry);
         ShowFollowState();
@@ -128,6 +130,12 @@ public partial class MainWindow : Window
         _engine.StatsUpdated += OnStats;
         _engine.HealthUpdated += OnHealth;
         _engine.RemoteInputChanged += OnRemoteInputChanged;
+        _engine.PhoneConfirmChoice += OnPhoneConfirmChoice;
+        _engine.PhoneTheme += OnPhoneTheme;
+        _engine.PhoneRequested += OnPhoneRequested;
+        _engine.PhoneOptions += OnPhoneOptions;
+        _engine.PcTheme = () => (byte)_app.Settings.Current.ThemeColor;
+        ConfirmButtons.Changed += UpdatePrompts;
         _app.Tracker.GameRunningChanged += OnGameRunningChanged;
         _launcherTimer.Tick += OnLauncherTimer;
         _engine.Automation.StatusChanged += s => Dispatcher.BeginInvoke(() =>
@@ -159,11 +167,20 @@ public partial class MainWindow : Window
             MaximizeButton.Content = WindowState == WindowState.Maximized ? "" : "";
             MaximizeButton.ToolTip = WindowState == WindowState.Maximized ? "Restore" : "Maximize";
         };
+        BrandMark.Content = BrandLogo.Mark(26);
+        WatchBackground();
         Loaded += (_, _) =>
         {
+            if (_app.Settings.Current.PlayIntro) PlayIntro();
             SetFullscreen(_app.Settings.Current.Fullscreen, remember: false);
             ApplyResponsiveLayout();
             Dispatcher.BeginInvoke(() => MoveTabIndicator(animate: false), DispatcherPriority.Loaded);
+            // The backdrop drifts only while OmniDeck is the window in front: a game or another app never pays for it.
+            var motion = (System.Windows.Media.Animation.Storyboard)FindResource("BackdropMotion");
+            motion.Begin(this, isControllable: true);
+            if (!IsActive) motion.Pause(this);
+            Activated += (_, _) => motion.Resume(this);
+            Deactivated += (_, _) => motion.Pause(this);
         };
         SizeChanged += (_, _) => ApplyResponsiveLayout();
         TabStrip.SizeChanged += (_, _) => MoveTabIndicator(animate: false); // text tabs became icons, or the reverse
@@ -553,12 +570,82 @@ public partial class MainWindow : Window
         ActiveGameText.Text = game != null ? $"Playing {game.Name}" : "";
     }
 
+    /// <summary>The phone said which button confirms: the PC follows it, so a controller works the same on both.</summary>
+    private void OnPhoneConfirmChoice(bool withB) => Dispatcher.BeginInvoke(() =>
+    {
+        var s = _app.Settings.Current;
+        if (s.ConfirmWithB == withB && ConfirmButtons.Swapped == withB) return;
+        s.ConfirmWithB = withB;
+        _app.Settings.Save();
+        ConfirmButtons.Swapped = withB;
+        _settings.RefreshIfShown();
+        Toast.Show(withB ? "Matched your phone: B confirms, A goes back" : "Matched your phone: A confirms, B goes back");
+    });
+
+    /// <summary>Remembers what the phone asked for, so Settings shows the real values behind "Phone decides".</summary>
+    private void OnPhoneRequested(Protocol.Hello hello) => Dispatcher.BeginInvoke(() =>
+    {
+        var s = _app.Settings.Current;
+        var r = s.LastPhoneRequest;
+        var codec = (VideoCodec)Math.Min(hello.Codec, (byte)VideoCodec.Av1);
+        var mode = Enum.IsDefined((LatencyProfile)hello.Profile) ? (LatencyProfile)hello.Profile : LatencyProfile.Balanced;
+        if (r != null && r.MaxHeight == hello.MaxHeight && r.Fps == hello.Fps && r.BitrateMbps == hello.BitrateMbps && r.Codec == codec && r.Mode == mode) return;
+        s.LastPhoneRequest = new PhoneRequest
+        {
+            MaxHeight = hello.MaxHeight, Fps = hello.Fps, BitrateMbps = hello.BitrateMbps, Codec = codec, Mode = mode,
+            SmoothPlayback = r?.SmoothPlayback, // comes a moment later, with the phone's other options
+        };
+        _app.Settings.Save();
+        _settings.RefreshIfShown();
+    });
+
+    /// <summary>The phone's performance overlay and playback: the PC follows the phone (the phone always wins).</summary>
+    private void OnPhoneOptions(bool overlay, bool smooth) => Dispatcher.BeginInvoke(() =>
+    {
+        var s = _app.Settings.Current;
+        bool changed = false;
+        if (s.LastPhoneRequest is { } r && r.SmoothPlayback != smooth)
+        {
+            r.SmoothPlayback = smooth;
+            changed = true;
+        }
+        if (s.TelemetryOverlay != overlay)
+        {
+            s.TelemetryOverlay = overlay;
+            changed = true;
+            ApplyAppOptions();
+            Toast.Show(overlay ? "Matched your phone: performance overlay on" : "Matched your phone: performance overlay off");
+        }
+        if (!changed) return;
+        _app.Settings.Save();
+        _settings.RefreshIfShown();
+    });
+
+    /// <summary>
+    /// The theme colour was changed on the phone: the PC saves it so both match. Colours are applied when
+    /// OmniDeck starts, so restarting now would end the stream; the toast says when it shows.
+    /// </summary>
+    private void OnPhoneTheme(byte index) => Dispatcher.BeginInvoke(() =>
+    {
+        var s = _app.Settings.Current;
+        var theme = (ThemeColor)index;
+        if (s.ThemeColor == theme) return;
+        s.ThemeColor = theme;
+        _app.Settings.Save();
+        _settings.RefreshIfShown();
+        Toast.Show(theme == Theme.Current
+            ? $"Matched your phone: {theme}"
+            : $"Matched your phone: {theme}. It shows the next time OmniDeck starts");
+    });
+
     /// <summary>Overlay, controller navigation and start-with-Windows follow the saved settings.</summary>
     private void ApplyAppOptions()
     {
         var s = _app.Settings.Current;
         _navigator.Enabled = true; // chords keep working; menu navigation follows the controller mode
         NavSounds.Enabled = s.NavigationSounds;
+        NavSounds.Volume = s.NavigationSoundVolume / 100.0;
+        ConfirmButtons.Swapped = s.ConfirmWithB;
         if (s.EffectiveControllerMode == ControllerUiMode.On) SetControllerActive(true);
         else if (s.EffectiveControllerMode == ControllerUiMode.Off) SetControllerActive(false);
 
@@ -567,6 +654,8 @@ public partial class MainWindow : Window
         {
             _overlay ??= new TelemetryOverlay();
             _overlay.Corner = s.OverlayCorner;
+            _overlay.Items = s.OverlayItems.Clone();
+            if (_app.Telemetry.Latest is { } latest) _overlay.Display(latest); // a switched item shows straight away
             _overlay.Show();
             _overlayWatch ??= _app.Telemetry.Watch();
         }
@@ -578,6 +667,25 @@ public partial class MainWindow : Window
         }
         if (s.StartWithWindows || StartupRegistration.IsEnabled()) StartupRegistration.Set(s.StartWithWindows, s.StartMinimizedToTray);
         BuildShortcutBar();
+    }
+
+    private SplashIntro? _intro;
+
+    /// <summary>Plays the logo intro over the whole window (on opening, or from Settings to preview it).</summary>
+    private void PlayIntro()
+    {
+        if (_intro != null) return;
+        var intro = new SplashIntro();
+        Grid.SetRowSpan(intro, 2);
+        Panel.SetZIndex(intro, 100);
+        Shell.Children.Add(intro);
+        _intro = intro;
+        intro.Finished += () =>
+        {
+            Shell.Children.Remove(intro);
+            _intro = null;
+        };
+        intro.Play();
     }
 
     private void OnTelemetry(TelemetrySnapshot snapshot) => Dispatcher.BeginInvoke(() =>
@@ -651,6 +759,8 @@ public partial class MainWindow : Window
         _engine.StatsUpdated -= OnStats;
         _engine.HealthUpdated -= OnHealth;
         _engine.RemoteInputChanged -= OnRemoteInputChanged;
+        _engine.PhoneConfirmChoice -= OnPhoneConfirmChoice;
+        ConfirmButtons.Changed -= UpdatePrompts;
         _app.Tracker.GameRunningChanged -= OnGameRunningChanged;
         _launcherTimer.Stop();
         _quickWatch?.Dispose();
@@ -859,7 +969,8 @@ public partial class MainWindow : Window
             HostState.Failed => "Something needs a look.",
             _ => "The server is stopped.",
         };
-        var pairing = new PairingInfo(_address, _vpnAddress, FormatPin(_pin), serving, s.State == HostState.Streaming, label);
+        var pairing = new PairingInfo(_address, _vpnAddress, FormatPin(_pin), serving, s.State == HostState.Streaming, label,
+            Network.PcAccess.Format(_app.Settings.Current.DeviceId));
         _home.ShowPairing(pairing);
         _library.ShowPairing(pairing);
         _quickMenu?.ShowStatus(s);

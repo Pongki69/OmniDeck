@@ -20,6 +20,8 @@ public sealed class TelemetryService : IDisposable
     private HardwareMonitor? _hardware;
     private int _viewers;
     private int _busy;
+    private int _idleTicks;
+    private const int IdleTicksBeforeRelease = 60;
 
     public TelemetryService(HostEngine engine, PlaytimeTracker tracker)
     {
@@ -55,8 +57,22 @@ public sealed class TelemetryService : IDisposable
         if (Volatile.Read(ref _viewers) == 0)
         {
             _presentMon.Stop();
+            // Nobody has looked for a minute: let go of the sensors, so a tray-only OmniDeck stays small.
+            if (_hardware != null && ++_idleTicks >= IdleTicksBeforeRelease && Interlocked.Exchange(ref _busy, 1) == 0)
+            {
+                try
+                {
+                    _hardware.Dispose();
+                    _hardware = null;
+                }
+                finally
+                {
+                    Volatile.Write(ref _busy, 0);
+                }
+            }
             return;
         }
+        _idleTicks = 0;
         if (Interlocked.Exchange(ref _busy, 1) == 1) return;
         try
         {

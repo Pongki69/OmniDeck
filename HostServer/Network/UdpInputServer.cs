@@ -26,10 +26,14 @@ public sealed class UdpInputServer : IDisposable
         // Without this, an ICMP "port unreachable" from a vanished phone makes ReceiveFrom throw.
         _socket.IOControl(SIO_UDP_CONNRESET, new byte[] { 0 }, null);
         _socket.ReceiveBufferSize = 256 * 1024;
+        _socket.SendBufferSize = 4 * 1024 * 1024; // single-socket phones get their video from here too
         _socket.Bind(new IPEndPoint(IPAddress.Any, port));
     }
 
     public int Port => ((IPEndPoint)_socket.LocalEndPoint!).Port;
+
+    /// <summary>The port 9050 socket, for sending video and audio to single-socket phones. Sending from several threads is safe.</summary>
+    public Socket Socket => _socket;
 
     /// <summary>Milliseconds since the phone's last packet, or null when no phone is connected.</summary>
     public long? PhoneSilenceMs => _sessions.SilenceMs(_clock.ElapsedMilliseconds);

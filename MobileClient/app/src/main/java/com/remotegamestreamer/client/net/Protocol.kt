@@ -20,6 +20,9 @@ object Protocol {
     const val TYPE_SECURE_HELLO: Byte = 0x09
     const val TYPE_PING: Byte = 0x0C
     const val TYPE_PONG: Byte = 0x0D
+    /** Shared preferences (the theme colour), sent once after connecting. Older PCs don't answer it. */
+    const val TYPE_PREFS: Byte = 0x0E
+    const val TYPE_PREFS_REPLY: Byte = 0x0F
     const val TYPE_VIDEO: Byte = 0x10
     const val TYPE_AUDIO: Byte = 0x11
     const val TYPE_SEALED: Byte = 0x20
@@ -33,8 +36,34 @@ object Protocol {
     /** Hello features byte: we may send the extended keys and modifiers below. */
     const val FEATURE_EXTENDED_KEYS: Byte = 0x02
 
+    /** Hello features byte: we say which button confirms in the PC's menus (with [FEATURE_CONFIRM_WITH_B]). */
+    const val FEATURE_CONFIRM_CHOICE: Byte = 0x04
+
+    /** Hello features byte, with [FEATURE_CONFIRM_CHOICE]: B confirms and A goes back. */
+    const val FEATURE_CONFIRM_WITH_B: Byte = 0x08
+
     /** Welcome flags bit: the PC understands extended keys and modifiers. Older PCs leave it clear. */
     const val WELCOME_EXTENDED_KEYS = 0x08
+
+    /** Single-socket mode: sealed video and audio, told apart from control replies (TYPE_SEALED) by this type. */
+    const val TYPE_SEALED_VIDEO: Byte = 0x21
+    const val TYPE_SEALED_AUDIO: Byte = 0x22
+    /** Hello features bit: send video and audio back on the socket the hello came from (works through routers). */
+    const val FEATURE_SINGLE_SOCKET = 0x10
+    /** Welcome flags bit: the PC took single-socket mode. Older PCs leave it clear and use the separate ports. */
+    const val WELCOME_SINGLE_SOCKET = 0x40
+
+    const val TYPE_LOOKUP: Byte = 0x0A
+    const val TYPE_LOOKUP_REPLY: Byte = 0x0B
+    const val LOOKUP_SIZE = 40
+    const val MAX_LOOKUP_NAME = 30
+    const val LOOKUP_HAS_PASSWORD = 0x01
+    /** The PIN sent with the access password instead (no real PIN is this large). */
+    const val PASSWORD_PIN = -1
+
+    /** Welcome flags bit: the PC states its confirm button (bit [WELCOME_CONFIRM_WITH_B]). Older PCs leave both clear. */
+    const val WELCOME_CONFIRM_CHOICE = 0x10
+    const val WELCOME_CONFIRM_WITH_B = 0x20
 
     /** Welcome playback hint from a PC game profile: keep the phone setting, smooth, or lowest latency. */
     const val PLAYBACK_HINT_NONE = 0
@@ -50,6 +79,14 @@ object Protocol {
     const val SEALED_HEADER_SIZE = 12
     const val PING_SIZE = 12
     const val PONG_SIZE = 8
+    const val PREFS_SIZE = 10        // hdr | token u32 | theme u8 | flags u8
+    const val PREFS_REPLY_SIZE = 6   // hdr | theme u8 | reserved u8
+    /** Prefs flag: the theme was changed on this phone, so the PC adopts it. */
+    const val PREFS_THEME_CHANGED = 0x01
+    /** Prefs flags: the performance overlay is on, these options are present, playback is smooth. The PC copies them. */
+    const val PREFS_OVERLAY_ON = 0x02
+    const val PREFS_HAS_OPTIONS = 0x04
+    const val PREFS_SMOOTH_PLAYBACK = 0x08
     private const val HEADER_SIZE = 4
 
     const val KEY_NONE = 0
@@ -109,6 +146,13 @@ object Protocol {
         val codec: Int,
         val sound: Boolean,
         val profile: Int = PROFILE_BALANCED,
+        /**
+         * The PC's menus use B to confirm and A to go back. Games always get the real buttons.
+         * null leaves the PC's own choice alone (only sent after it was changed on this phone).
+         */
+        val confirmWithB: Boolean? = null,
+        /** Ask for video and audio on the control socket ([FEATURE_SINGLE_SOCKET]). */
+        val singleSocket: Boolean = false,
     )
 
     const val VIDEO_H264 = 0
@@ -137,7 +181,11 @@ object Protocol {
             put(when (request.codec) { VIDEO_HEVC -> CODEC_HEVC; VIDEO_AV1 -> CODEC_AV1; else -> CODEC_H264 })
             put(request.profile.toByte())
             put((request.bitrateMbps shr 8).toByte()) // high byte: bitrates above 255 Mbps
-            put((FEATURE_PLAYBACK_HINT.toInt() or FEATURE_EXTENDED_KEYS.toInt()).toByte()) // features this app understands
+            // Features this app understands, and which button confirms, so the PC's menus match this phone.
+            put((FEATURE_PLAYBACK_HINT.toInt() or FEATURE_EXTENDED_KEYS.toInt() or
+                (if (request.confirmWithB != null) FEATURE_CONFIRM_CHOICE.toInt() else 0) or
+                (if (request.confirmWithB == true) FEATURE_CONFIRM_WITH_B.toInt() else 0) or
+                (if (request.singleSocket) FEATURE_SINGLE_SOCKET else 0)).toByte())
         }.array()
 
     fun buildKeyRequest(): ByteArray = buffer(KEY_REQUEST_SIZE).apply { putHeader(TYPE_KEY_REQUEST) }.array()
@@ -146,7 +194,11 @@ object Protocol {
         if (length == KEY_REPLY_SIZE && hasHeader(d, length, TYPE_KEY_REPLY)) d.copyOfRange(HEADER_SIZE, KEY_REPLY_SIZE) else null
 
     /** Encrypts [hello], and with it the PIN, to the key shared with the PC. */
-    fun buildSecureHello(clientPublic: ByteArray, helloKey: ByteArray, hello: ByteArray): ByteArray {
+    /**
+     * [passwordKey], when given, follows the hello inside the encryption: the PC's access password
+     * (see [AccessKey]) instead of the PIN. Then the hello's PIN field holds [PASSWORD_PIN].
+     */
+    fun buildSecureHello(clientPublic: ByteArray, helloKey: ByteArray, hello: ByteArray, passwordKey: ByteArray? = null): ByteArray {
         val prefix = buffer(HEADER_SIZE + clientPublic.size).apply {
             putHeader(TYPE_SECURE_HELLO)
             put(clientPublic)
@@ -154,7 +206,27 @@ object Protocol {
         val cipher = Cipher.getInstance(StreamCipher.TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(helloKey, "AES"), GCMParameterSpec(StreamCipher.TAG_BITS, ByteArray(StreamCipher.NONCE_SIZE)))
         cipher.updateAAD(prefix)
-        return prefix + cipher.doFinal(hello)
+        return prefix + cipher.doFinal(if (passwordKey != null) hello + passwordKey else hello)
+    }
+
+    /** "Which OmniDeck PC has this ID?" ([id] 0: every OmniDeck PC that hears it). Padded to the reply's size. */
+    fun buildLookup(id: Int): ByteArray = buffer(LOOKUP_SIZE).apply {
+        putHeader(TYPE_LOOKUP)
+        putInt(id)
+    }.array()
+
+    /** A PC answering a lookup: its ID, its name, and whether it has an access password. */
+    data class PcInfo(val id: Int, val name: String, val hasPassword: Boolean)
+
+    fun parseLookupReply(d: ByteArray, length: Int): PcInfo? {
+        if (length != LOOKUP_SIZE || !hasHeader(d, length, TYPE_LOOKUP_REPLY)) return null
+        val b = ByteBuffer.wrap(d).order(ByteOrder.LITTLE_ENDIAN)
+        val nameLength = (d[9].toInt() and 0xFF).coerceAtMost(MAX_LOOKUP_NAME)
+        return PcInfo(
+            id = b.getInt(4),
+            name = String(d, 10, nameLength, Charsets.UTF_8),
+            hasPassword = (d[8].toInt() and LOOKUP_HAS_PASSWORD) != 0,
+        )
     }
 
     fun buildBye(token: Int): ByteArray =
@@ -198,6 +270,23 @@ object Protocol {
     fun parsePong(d: ByteArray, length: Int): Int? =
         if (length == PONG_SIZE && hasHeader(d, length, TYPE_PONG)) ByteBuffer.wrap(d).order(ByteOrder.LITTLE_ENDIAN).getInt(4) else null
 
+    /** [theme] is an index into the colours both apps share (OmniDeckAccent.choices). */
+    fun buildPrefs(token: Int, theme: Int, themeChanged: Boolean, overlay: Boolean? = null, smoothPlayback: Boolean? = null): ByteArray =
+        buffer(PREFS_SIZE).apply {
+            putHeader(TYPE_PREFS)
+            putInt(token)
+            put(theme.toByte())
+            var flags = if (themeChanged) PREFS_THEME_CHANGED else 0
+            if (overlay != null && smoothPlayback != null) {
+                flags = flags or PREFS_HAS_OPTIONS or (if (overlay) PREFS_OVERLAY_ON else 0) or (if (smoothPlayback) PREFS_SMOOTH_PLAYBACK else 0)
+            }
+            put(flags.toByte())
+        }.array()
+
+    /** The theme the PC says both should use, or null if this isn't a prefs reply. */
+    fun parsePrefsReply(d: ByteArray, length: Int): Int? =
+        if (length == PREFS_REPLY_SIZE && hasHeader(d, length, TYPE_PREFS_REPLY)) d[4].toInt() and 0xFF else null
+
     /** Writes a full input datagram into [out], which must be [INPUT_SIZE] bytes. */
     fun writeInput(out: ByteArray, token: Int, seq: Int, s: ControllerState) {
         ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN).apply {
@@ -231,6 +320,10 @@ object Protocol {
         val playbackHint: Int = PLAYBACK_HINT_NONE,
         /** The PC understands extended keys and modifiers (Esc, F1 to F12, Ctrl+C...). */
         val extendedKeys: Boolean = false,
+        /** The PC's confirm button after this connect: true B, false A, null an older PC that doesn't say. */
+        val confirmWithB: Boolean? = null,
+        /** The PC sends video and audio on the control socket ([WELCOME_SINGLE_SOCKET]). */
+        val singleSocket: Boolean = false,
     )
 
     fun parseWelcome(d: ByteArray, length: Int): Welcome? {
@@ -247,6 +340,9 @@ object Protocol {
             mouseEnabled = (b.get(7).toInt() and 0x01) != 0,
             playbackHint = (b.get(7).toInt() shr 1) and 0x03,
             extendedKeys = (b.get(7).toInt() and WELCOME_EXTENDED_KEYS) != 0,
+            confirmWithB = if ((b.get(7).toInt() and WELCOME_CONFIRM_CHOICE) == 0) null
+                else (b.get(7).toInt() and WELCOME_CONFIRM_WITH_B) != 0,
+            singleSocket = (b.get(7).toInt() and WELCOME_SINGLE_SOCKET) != 0,
         )
     }
 }

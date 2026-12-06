@@ -30,6 +30,21 @@
         <SolidColorBrush x:Key="AccentText" Color="#78F0C8" />
         <SolidColorBrush x:Key="OnAccent" Color="#062319" />
         <SolidColorBrush x:Key="AccentContainer" Color="#173236" />
+        <!-- The accent at set strengths, for glows, rings and washes. Named by alpha in hex: AccentB40 is a brush at
+             0x40, AccentC1C a colour at 0x1C. Theme.Apply recolours every one of these to the chosen theme at start-up. -->
+        <Color x:Key="AccentColor">#78F0C8</Color>
+        <SolidColorBrush x:Key="AccentB08" Color="#0878F0C8" />
+        <SolidColorBrush x:Key="AccentB14" Color="#1478F0C8" />
+        <SolidColorBrush x:Key="AccentB26" Color="#2678F0C8" />
+        <SolidColorBrush x:Key="AccentB33" Color="#3378F0C8" />
+        <SolidColorBrush x:Key="AccentB40" Color="#4078F0C8" />
+        <SolidColorBrush x:Key="AccentB59" Color="#5978F0C8" />
+        <Color x:Key="AccentC00">#0078F0C8</Color>
+        <Color x:Key="AccentC0A">#0A78F0C8</Color>
+        <Color x:Key="AccentC0C">#0C78F0C8</Color>
+        <Color x:Key="AccentC1C">#1C78F0C8</Color>
+        <Color x:Key="AccentC24">#2478F0C8</Color>
+        <Color x:Key="AccentC28">#2878F0C8</Color>
 
         <!-- Text -->
         <SolidColorBrush x:Key="Text" Color="#F3F6F9" />
@@ -73,7 +88,7 @@
                 <Setter.Value>
                     <ControlTemplate>
                         <Grid Margin="-6">
-                            <Rectangle Stroke="#4078F0C8" StrokeThickness="3" RadiusX="13" RadiusY="13" />
+                            <Rectangle Stroke="{StaticResource AccentB40}" StrokeThickness="3" RadiusX="13" RadiusY="13" />
                             <Rectangle Margin="3" Stroke="{StaticResource AccentHover}" StrokeThickness="2.5" RadiusX="10" RadiusY="10" />
                         </Grid>
                     </ControlTemplate>
@@ -232,7 +247,7 @@
 
         <Style x:Key="Pill" TargetType="Button" BasedOn="{StaticResource Action}">
             <Setter Property="Background" Value="{StaticResource AccentSoft}" />
-            <Setter Property="BorderBrush" Value="#5978F0C8" />
+            <Setter Property="BorderBrush" Value="{StaticResource AccentB59}" />
             <Setter Property="Foreground" Value="{StaticResource AccentText}" />
             <Setter Property="FontSize" Value="12" />
             <Setter Property="FontWeight" Value="SemiBold" />

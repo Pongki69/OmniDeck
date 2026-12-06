@@ -31,9 +31,11 @@ import com.remotegamestreamer.client.input.PhysicalGamepadState
 import com.remotegamestreamer.client.input.RemoteKeyboardView
 import com.remotegamestreamer.client.input.TouchHudOverlay
 import com.remotegamestreamer.client.input.UdpInputSender
+import com.remotegamestreamer.client.net.BusyException
 import com.remotegamestreamer.client.net.Protocol
 import com.remotegamestreamer.client.net.SessionClient
 import com.remotegamestreamer.client.net.SessionException
+import com.remotegamestreamer.client.net.WrongSecretException
 import java.net.DatagramPacket
 import java.net.SocketException
 
@@ -54,6 +56,8 @@ class StreamActivity : Activity() {
     @Volatile private var keyboardAllowed = false
     private val videoBytes = java.util.concurrent.atomic.AtomicLong()
     private var remoteKeyboardShown = false
+    /** The PC keys toolbar was opened with the HUD's Fn button (it then shows without the phone keyboard). */
+    private var pcKeysShown = false
     private lateinit var remoteKeyboard: RemoteKeyboardView
     private lateinit var keyBar: KeyAccessoryBar
     private val modifierLatch = ModifierLatch()
@@ -68,6 +72,10 @@ class StreamActivity : Activity() {
     @Volatile private var closing = false
     private var physicalR3WasDown = false
     private var editorOpen = false
+    /** [reconnectSettings] when Settings was opened over the stream. */
+    private var settingsBefore: List<Any>? = null
+    private var overlayView: TextView? = null
+    @Volatile private var playbackHint = 0
     private var gamepadPresent = false
     private val inputManager by lazy { getSystemService(Context.INPUT_SERVICE) as android.hardware.input.InputManager }
 
@@ -110,12 +118,80 @@ class StreamActivity : Activity() {
         ).show()
     }
 
-    /** Opens the full layout editor without ending the stream. */
-    private fun openFullEditor() {
+    /**
+     * The HUD's edit button: opens Settings over the stream without ending it (Controller layout
+     * is one of its rows). Changes apply when the player comes back.
+     */
+    private fun openLiveSettings() {
         if (editorOpen || isFinishing) return
         editorOpen = true
+        settingsBefore = reconnectSettings()
         LiveLayoutSession.onLeftApp = { runOnUiThread { if (!isFinishing) finish() } }
-        startActivity(Intent(this, LayoutEditorActivity::class.java).putExtra(LayoutEditorActivity.EXTRA_LIVE_SESSION, true))
+        startActivity(Intent(this, SettingsActivity::class.java).putExtra(LayoutEditorActivity.EXTRA_LIVE_SESSION, true))
+    }
+
+    /** Settings the PC only takes when a stream starts: changing one needs a reconnect. */
+    private fun reconnectSettings() = listOf(
+        settings.maxHeight, settings.fps, settings.bitrateMbps, settings.videoCodec, settings.streamingMode,
+        settings.sound, settings.stabilizedAudio, settings.singleSocket, settings.recordingMode,
+    )
+
+    /** Applies, without a reconnect, everything Settings can change mid-stream. */
+    private fun applyLiveSettings() {
+        OmniDeckAccent.load(this)
+        hud.setTouchDragCameraEnabled(settings.touchDragCamera)
+        hud.trackpadStyle = settings.trackpadStyle
+        video.smoothPacing = pickSmoothPacing()
+        audio?.setGainPercent(settings.streamVolumePercent)
+        keyboard?.measurePing = settings.performanceOverlay
+        if (settings.performanceOverlay && overlayView == null) startPerformanceOverlay()
+        if (!settings.performanceOverlay) overlayView?.let { streamRoot.removeView(it); overlayView = null }
+        // Theme, overlay and playback go to the PC as well, as they do when the stream starts.
+        syncPrefsWithPc()
+    }
+
+    /**
+     * A game profile on the PC may pick the playback mode. Recording mode still wins, because
+     * without smooth pacing a screen recording stutters.
+     */
+    private fun pickSmoothPacing() = when {
+        settings.recordingMode -> true
+        playbackHint == Protocol.PLAYBACK_HINT_SMOOTH -> true
+        playbackHint == Protocol.PLAYBACK_HINT_LOWEST_LATENCY -> false
+        else -> settings.smoothPlayback
+    }
+
+    private fun syncPrefsWithPc() {
+        val sender = keyboard ?: return
+        // Theme colour: the one picked last wins, on whichever side it was picked.
+        val names = OmniDeckAccent.choices.map { it.first }
+        val mine = names.indexOf(settings.themeColor).coerceAtLeast(0)
+        // The PC also copies the performance overlay and playback (the phone always wins those).
+        sender.syncPrefs(mine, settings.themeColorPending, settings.performanceOverlay, settings.smoothPlayback) { theme ->
+            val name = names.getOrNull(theme) ?: return@syncPrefs
+            settings.syncThemeColor(name)
+            runOnUiThread { OmniDeckAccent.select(name) }
+        }
+    }
+
+    /** Video or audio settings changed in Settings: offer to reconnect so the PC uses them. */
+    private fun offerReconnect() {
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Use the new video settings?")
+            .setMessage("Resolution, frame rate, bitrate, codec and audio take effect when the stream reconnects. " +
+                "It takes a second or two and doesn't need a new PIN.")
+            .setPositiveButton("Reconnect now") { _, _ -> reconnect() }
+            .setNegativeButton("Next time", null)
+            .setOnDismissListener { hideSystemBars() }
+            .show()
+    }
+
+    /** Starts a fresh stream to the same PC with the same PIN or password, then closes this one. */
+    private fun reconnect() {
+        if (isFinishing) return
+        startActivity(Intent(intent).putExtra(EXTRA_RECONNECT, true))
+        @Suppress("DEPRECATION") overridePendingTransition(0, 0)
+        finish()
     }
 
     override fun onRestart() {
@@ -123,7 +199,10 @@ class StreamActivity : Activity() {
         if (!editorOpen) return
         editorOpen = false
         LiveLayoutSession.onLeftApp = null
-        // Pick up whatever was saved in the editor.
+        // Pick up whatever was saved in Settings and the editor.
+        applyLiveSettings()
+        if (settingsBefore != null && settingsBefore != reconnectSettings() && session != null) offerReconnect()
+        settingsBefore = null
         layoutModel.copyFrom(settings.layout)
         hud.refreshLayout()
         hud.setCameraSensitivity(settings.cameraSensitivityPercent, settings.cameraSensitivityYPercent)
@@ -134,6 +213,7 @@ class StreamActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        OmniDeckAccent.load(this) // the accent chosen in Settings, for the views styled by AppUi
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             window.attributes.layoutInDisplayCutoutMode =
@@ -147,13 +227,15 @@ class StreamActivity : Activity() {
         layoutModel = settings.layout
         hud = TouchHudOverlay(this, layoutModel, settings.stickLocked, settings.cameraSensitivityPercent, settings.cameraSensitivityYPercent)
         hud.setTouchDragCameraEnabled(settings.touchDragCamera)
+        hud.trackpadStyle = settings.trackpadStyle
         hud.onCameraActiveChanged = { active ->
             runOnUiThread { Toast.makeText(this, if (active) "Camera control on" else "Camera control paused", Toast.LENGTH_SHORT).show() }
         }
         hud.onKeyboardRequested = ::toggleRemoteKeyboard
+        hud.onPcKeysRequested = ::togglePcKeys
         hud.onCameraSensitivityRequested = ::showCameraSensitivityDialog
         hud.onLayoutEditRequested = ::showLiveLayoutEditor
-        hud.onFullEditorRequested = ::openFullEditor
+        hud.onFullEditorRequested = ::openLiveSettings
         hud.onRemoteInputUnavailable = ::showRemoteInputHint
         inputManager.registerInputDeviceListener(gamepadListener, null)
         gamepadPresent = isGamepadConnected()
@@ -174,6 +256,10 @@ class StreamActivity : Activity() {
                 updateKeyBar()
             }
             onKeyboardToggle = ::toggleRemoteKeyboard
+            // F1 to F12 add a row: keep the touch controls clear of the taller bar.
+            addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+                if (bottom - top != oldBottom - oldTop) post { updateKeyBar() }
+            }
         }
 
         remoteKeyboard = RemoteKeyboardView(this).apply {
@@ -202,10 +288,54 @@ class StreamActivity : Activity() {
     }
 
     private fun connect(host: String, pin: Int) {
+        val pcId = intent.getIntExtra(EXTRA_PC_ID, 0)
+        val passwordKey = intent.getByteArrayExtra(EXTRA_PASSWORD_KEY)
         try {
-            val client = SessionClient(host)
+            val keyName = if (pcId != 0) "id:$pcId" else host
             val request = settings.streamRequest()
-            val welcome = client.connect(pin, request, settings)
+            // One box took the PIN or the password: try what was typed as each it could be, in order.
+            val tryPin = intent.getBooleanExtra(EXTRA_TRY_PIN, passwordKey == null)
+            val attempts = buildList<ByteArray?> {
+                if (passwordKey != null && intent.getBooleanExtra(EXTRA_PASSWORD_FIRST, true)) add(passwordKey)
+                if (tryPin) add(null)
+                if (passwordKey != null && !contains(passwordKey)) add(passwordKey)
+            }
+            var connected: Pair<SessionClient, Protocol.Welcome>? = null
+            var usedPassword: ByteArray? = null
+            var refused: WrongSecretException? = null
+            for (key in attempts) {
+                val c = SessionClient(host, keyName = keyName)
+                try {
+                    connected = connectRetryingBusy(c, host, keyName, pin, request, key)
+                    usedPassword = key
+                    break
+                } catch (e: WrongSecretException) {
+                    c.close()
+                    refused = e
+                } catch (e: Exception) {
+                    c.close()
+                    throw e
+                }
+            }
+            if (connected == null) {
+                if (passwordKey != null && intent.getBooleanExtra(EXTRA_SAVED_PASSWORD, false)) {
+                    // The saved password no longer works (it was changed or removed on the PC): stop offering one tap.
+                    settings.savedPcs().firstOrNull { it.matches(pcId, host) }?.let { pc -> settings.updatePc(pc) { it.copy(passwordKey = null) } }
+                    throw SessionException("This PC's password has changed. Enter the new one, or use the PIN.")
+                }
+                throw if (attempts.size > 1) WrongSecretException("Wrong PIN or password") else refused ?: SessionException("Connection failed")
+            }
+            val (client, welcome) = connected
+            val wantedSave = intent.getBooleanExtra(EXTRA_SAVE_PASSWORD, false)
+            if (wantedSave && usedPassword == null && !intent.getBooleanExtra(EXTRA_RECONNECT, false)) {
+                runOnUiThread {
+                    Toast.makeText(this, "Connected with the PIN. PINs change, so to log in with one tap, set a password on the PC: Settings › Network › Instant connect.",
+                        Toast.LENGTH_LONG).show()
+                }
+            }
+            // Into the connect screen's list, with the password key if the player asked to remember it.
+            settings.rememberPc(pcId, intent.getStringExtra(EXTRA_PC_NAME).orEmpty(), host,
+                usedPassword.takeIf { wantedSave }, keepOldKey = usedPassword == null)
 
             synchronized(this) {
                 if (closing) {
@@ -213,15 +343,15 @@ class StreamActivity : Activity() {
                     return
                 }
                 session = client
-                // A game profile on the PC may pick the playback mode. Recording mode still wins,
-                // because without smooth pacing a screen recording stutters.
-                video.smoothPacing = when {
-                    settings.recordingMode -> true
-                    welcome.playbackHint == Protocol.PLAYBACK_HINT_SMOOTH -> true
-                    welcome.playbackHint == Protocol.PLAYBACK_HINT_LOWEST_LATENCY -> false
-                    else -> settings.smoothPlayback
-                }
+                playbackHint = welcome.playbackHint
+                video.smoothPacing = pickSmoothPacing()
+                welcome.confirmWithB?.let(settings::syncConfirmWithB)
                 video.configure(welcome.codec, welcome.width, welcome.height, welcome.fps)
+                if (welcome.fps != request.fps) runOnUiThread {
+                    // The PC's stream profile or monitor decided the frame rate, not this phone.
+                    Toast.makeText(this, "The PC streams at ${welcome.fps} FPS, not your ${request.fps}: its stream profile " +
+                        "or monitor sets the limit. Choose \"Phone decides\" on the PC to use yours.", Toast.LENGTH_LONG).show()
+                }
                 if (welcome.codec != request.codec) {
                     val names = mapOf(Protocol.VIDEO_H264 to "H.264", Protocol.VIDEO_HEVC to "HEVC", Protocol.VIDEO_AV1 to "AV1")
                     runOnUiThread {
@@ -250,15 +380,16 @@ class StreamActivity : Activity() {
                 // Always created: it also times pings for the performance overlay.
                 keyboardAllowed = welcome.mouseEnabled
 
-                keyboard = KeyboardSender(client.control, welcome.token, client.keys, ::onKeyboardResult).apply {
+                keyboard = KeyboardSender(client.controlIn, welcome.token, client.keys, ::onKeyboardResult).apply {
                     measurePing = settings.performanceOverlay
                 }
+                syncPrefsWithPc()
                 keyBar.post {
                     keyBar.extendedKeys = welcome.extendedKeys
                     updateKeyBar()
                 }
                 if (request.sound) {
-                    audio = AudioPlayer(client.audio, client.host, welcome.sampleRate, client.keys.audio,
+                    audio = AudioPlayer(client.audioIn, client.host, welcome.sampleRate, client.keys.audio,
                         stabilized = settings.stabilizedAudio, gainPercent = settings.streamVolumePercent).also { it.start() }
                 }
                 videoThread = Thread({ receiveVideo(client) }, "VideoReceive").apply {
@@ -273,6 +404,30 @@ class StreamActivity : Activity() {
         }
     }
 
+    /**
+     * On a reconnect the PC may still be closing the stream this one replaces, and answers Busy
+     * for a moment: try again a few times. A first connection never retries.
+     */
+    private fun connectRetryingBusy(first: SessionClient, host: String, keyName: String, pin: Int, request: Protocol.StreamRequest, key: ByteArray?): Pair<SessionClient, Protocol.Welcome> {
+        if (!intent.getBooleanExtra(EXTRA_RECONNECT, false)) return first to first.connect(pin, request, settings, key)
+        var client = first
+        var tries = 1
+        while (true) {
+            try {
+                return client to client.connect(pin, request, settings, key)
+            } catch (e: BusyException) {
+                if (tries++ >= RECONNECT_TRIES) throw e
+                client.close()
+                Thread.sleep(400)
+                client = SessionClient(host, keyName = keyName)
+            } catch (e: Exception) {
+                // The caller closes [first]; close a replacement made here.
+                if (client !== first) client.close()
+                throw e
+            }
+        }
+    }
+
     /** Mouse and Keyboard are off on the PC by default, for safety. Say how to turn them on. */
     private fun showRemoteInputHint() {
         Toast.makeText(
@@ -280,6 +435,15 @@ class StreamActivity : Activity() {
             "On the PC, tick \"Allow mouse and keyboard from phone\", then reconnect to use the mouse and keyboard.",
             Toast.LENGTH_LONG,
         ).show()
+    }
+
+    /** The HUD's Fn button: F1 to F12, Esc, Ctrl, Alt and the rest, like RustDesk's extra keys, with no phone keyboard. */
+    private fun togglePcKeys() {
+        if (keyboard == null) return
+        if (!keyboardAllowed) { showRemoteInputHint(); return }
+        pcKeysShown = !pcKeysShown
+        updateKeyBar()
+        if (pcKeysShown) keyBar.showFunctionKeys()
     }
 
     /**
@@ -375,7 +539,7 @@ class StreamActivity : Activity() {
      */
     private fun updateKeyBar() {
         if (!::keyBar.isInitialized) return
-        val show = keyboard != null && keyboardAllowed && (imeVisible || keyBar.pinned)
+        val show = keyboard != null && keyboardAllowed && (imeVisible || keyBar.pinned || pcKeysShown)
         val hudParams = hud.layoutParams as? FrameLayout.LayoutParams
         if (!show) {
             if (keyBar.visibility == View.VISIBLE) keyBar.releaseAll()
@@ -558,12 +722,12 @@ class StreamActivity : Activity() {
         val plain = ByteArray(1500)
         val packet = DatagramPacket(buffer, buffer.size)
         // The PC sends frames continuously, so a long silence means it ended the stream or the network dropped.
-        client.video.soTimeout = 1000
+        val source = client.videoIn // the video socket, or the shared one in single-socket mode
         var lastVideo = android.os.SystemClock.elapsedRealtime()
 
         while (!closing) {
             try {
-                client.video.receive(packet)
+                source.receive(packet, 1000)
             } catch (_: java.net.SocketTimeoutException) {
                 if (android.os.SystemClock.elapsedRealtime() - lastVideo > VIDEO_SILENCE_LIMIT_MS) {
                     fail("The PC ended the stream, or the connection was lost.")
@@ -585,7 +749,7 @@ class StreamActivity : Activity() {
 
     /** Small FPS / bitrate / decode / ping readout in the top-left corner, updated every second. */
     private fun startPerformanceOverlay() {
-        val overlay = TextView(this).apply {
+        val overlay = TextView(this).also { overlayView = it }.apply {
             setTextColor(Color.WHITE)
             textSize = 11f
             typeface = android.graphics.Typeface.MONOSPACE
@@ -601,7 +765,7 @@ class StreamActivity : Activity() {
         var last = android.os.SystemClock.elapsedRealtime()
         val tick = object : Runnable {
             override fun run() {
-                if (isFinishing) return
+                if (isFinishing || overlayView !== overlay) return
                 val now = android.os.SystemClock.elapsedRealtime()
                 val seconds = ((now - last) / 1000f).coerceAtLeast(.001f)
                 last = now
@@ -639,7 +803,10 @@ class StreamActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        if (::settings.isInitialized && ::hud.isInitialized) hud.setTouchDragCameraEnabled(settings.touchDragCamera)
+        if (::settings.isInitialized && ::hud.isInitialized) {
+            hud.setTouchDragCameraEnabled(settings.touchDragCamera)
+            hud.trackpadStyle = settings.trackpadStyle
+        }
         if (::keyBar.isInitialized) {
             modifierLatch.releaseAfterKey = settings.releaseModifiersAfterKey
             keyBar.haptics = settings.keyBarHaptics
@@ -692,6 +859,21 @@ class StreamActivity : Activity() {
     companion object {
         const val EXTRA_HOST = "host"
         const val EXTRA_PIN = "pin"
+        /** [EXTRA_PIN] holds what was typed as a PIN (it may also be the password). */
+        const val EXTRA_TRY_PIN = "tryPin"
+        /** Try [EXTRA_PASSWORD_KEY] before the PIN. */
+        const val EXTRA_PASSWORD_FIRST = "passwordFirst"
+        const val EXTRA_PC_ID = "pcId"
+        /** This stream replaces one being closed to use new settings: the PC may be busy for a moment. */
+        const val EXTRA_RECONNECT = "reconnect"
+        private const val RECONNECT_TRIES = 8
+        const val EXTRA_PC_NAME = "pcName"
+        /** The access-password key ([com.remotegamestreamer.client.net.AccessKey]); when set, the PIN is not used. */
+        const val EXTRA_PASSWORD_KEY = "passwordKey"
+        /** Keep [EXTRA_PASSWORD_KEY] with the saved PC, for one-tap connections. */
+        const val EXTRA_SAVE_PASSWORD = "savePassword"
+        /** [EXTRA_PASSWORD_KEY] came from the saved PC (so a refusal means it went stale). */
+        const val EXTRA_SAVED_PASSWORD = "savedPassword"
         /** No video for this long ends the stream screen. Covers encoder start-up with room to spare. */
         private const val VIDEO_SILENCE_LIMIT_MS = 6000L
     }

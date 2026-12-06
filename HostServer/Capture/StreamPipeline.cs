@@ -22,14 +22,15 @@ public sealed class StreamPipeline : IDisposable
         if (audio != null) audio.OnPcm = pcm => _sender?.SendAudio(pcm.Span);
     }
 
-    public void Start(SessionInfo session, SessionKeys keys)
+    /// <param name="shared">The port 9050 socket, used for video and audio when the phone asked for single-socket mode.</param>
+    public void Start(SessionInfo session, SessionKeys keys, System.Net.Sockets.Socket? shared = null)
     {
         lock (_lock)
         {
             StopLocked();
             _active = session;
             var p = session.Parameters;
-            var sender = new MediaSender(session, p.Fps, keys);
+            var sender = new MediaSender(session, p.Fps, keys, shared);
             var cts = new CancellationTokenSource();
             var encoder = new ScreenEncoder(new CaptureSettings(_ffmpeg, _encoder, p.Codec, p.OutputIndex >= 0 ? p.OutputIndex : _output, p.Width, p.Height, p.Fps, p.BitrateMbps, p.Profile));
 

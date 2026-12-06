@@ -340,7 +340,8 @@ public sealed class PlaytimeTracker : IDisposable
     public static bool Matches(GameEntry g, string path)
     {
         if (g.ExePath != null && string.Equals(g.ExePath, path, StringComparison.OrdinalIgnoreCase)) return true;
-        if (g.InstallDir == null) return false;
+        // A launcher sitting inside the game's folder isn't the game: waiting in it is neither playtime nor "in game".
+        if (g.InstallDir == null || (g.LauncherPath != null && string.Equals(g.LauncherPath, path, StringComparison.OrdinalIgnoreCase))) return false;
         string dir = Path.TrimEndingDirectorySeparator(g.InstallDir) + Path.DirectorySeparatorChar;
         return path.StartsWith(dir, StringComparison.OrdinalIgnoreCase);
     }

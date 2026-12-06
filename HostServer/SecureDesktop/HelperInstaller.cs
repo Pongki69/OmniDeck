@@ -125,6 +125,15 @@ public static class HelperInstaller
             Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
             Retry(() => File.Copy(file, dest, overwrite: true));
         }
+
+        // An exact copy: files left from an older OmniDeck would mix two builds. A self-contained build's
+        // runtime files (hostfxr.dll…) next to a build that uses the installed .NET stop it from starting.
+        foreach (string file in Directory.EnumerateFiles(target, "*", SearchOption.AllDirectories).ToList())
+        {
+            string relative = Path.GetRelativePath(target, file);
+            if (string.Equals(relative, "ffmpeg.exe", StringComparison.OrdinalIgnoreCase)) continue; // added by Install
+            if (!File.Exists(Path.Combine(source, relative))) Retry(() => File.Delete(file));
+        }
     }
 
     private static void DeleteFolder(string folder)

@@ -93,6 +93,7 @@ class LayoutEditorActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        OmniDeckAccent.load(this) // the accent chosen in Settings, for the views styled by AppUi
         settings = AppSettings(this)
         layoutModel = settings.layout
         originalLayout = settings.layout
@@ -256,7 +257,7 @@ class LayoutEditorActivity : ComponentActivity() {
         editorTabBar = ComposeView(this).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
-                OmniDeckTheme {
+                OmniDeckTheme(backdrop = false) {
                     EditorTabBar(activeEditorTab, ::selectEditorTab)
                 }
             }
@@ -520,7 +521,7 @@ class LayoutEditorActivity : ComponentActivity() {
                 setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
                 setContent {
                     val state = remember(composeRevision) { editorUiState() }
-                    OmniDeckTheme {
+                    OmniDeckTheme(backdrop = true) {
                         LayoutEditorScreen(state, editorActions(), mappingPreview, hud)
                     }
                 }
@@ -535,9 +536,10 @@ class LayoutEditorActivity : ComponentActivity() {
         "stick" -> "Left stick"
         "rightStick" -> "Right joystick"
         "hud" -> "Hide HUD button"
-        "edit" -> "Edit layout button"
+        "edit" -> "Settings button"
         "pad" -> "Mouse (touchpad)"
         "kbd" -> "Keyboard"
+        "pckeys" -> "PC keys (F1–F12)"
         "sens" -> "Camera sensitivity"
         "dleft" -> "D-pad left"
         "dup" -> "D-pad up"
@@ -567,7 +569,7 @@ class LayoutEditorActivity : ComponentActivity() {
             collapsed = inspectorCollapsed,
             tab = activeEditorTab,
             controls = HudCatalog.controls.filter { it.kind != com.remotegamestreamer.client.input.ControlKind.GROUP_TOGGLE }.map {
-                ControlRow(it.id, controlName(it.id), layoutModel.destination(it.id), layoutModel.canUseFolders(it.id))
+                ControlRow(it.id, controlName(it.id), layoutModel.destination(it.id), layoutModel.canUseFolders(it.id), layoutModel.canHide(it.id))
             },
             folders = folderIds.map { id ->
                 FolderInfo(id, layoutModel.drawerName(id), layoutModel.drawerControls(id).size,
@@ -579,6 +581,7 @@ class LayoutEditorActivity : ComponentActivity() {
             selectedControlName = selectedId?.let(::controlName),
             presets = presetLabels(),
             selectedPreset = selectedPresetIndex.coerceIn(0, presetLabels().lastIndex),
+            savedPresets = settings.savedHudPresetNames(),
             displayScale = settings.displayScalePercent,
             stretchToFill = settings.stretchToFill,
             label = placement?.customLabel.orEmpty(),
@@ -631,6 +634,13 @@ class LayoutEditorActivity : ComponentActivity() {
             syncFields()
         },
         onSavePreset = ::promptSavePreset,
+        onDeletePreset = ::confirmDeletePreset,
+        onSelectControl = { id ->
+            selectedId = id
+            hud.selectControl(id)
+            syncFields()
+            refreshComposeUi()
+        },
         onDestination = { id, destination ->
             layoutModel.setDestination(id, destination)
             hud.refreshLayout()
@@ -664,7 +674,7 @@ class LayoutEditorActivity : ComponentActivity() {
         onChooseImage = ::chooseImage,
         onClearImage = { hud.setSelectedImage(null); refreshComposeUi() },
         onHideAll = {
-            confirm("Hide every control?", "The HUD and Edit layout buttons stay visible so you can bring the rest back. Discard undoes this.", "Hide all") {
+            confirm("Hide every control?", "The HUD and Settings buttons stay visible so you can bring the rest back. Discard undoes this.", "Hide all") {
                 hud.setAllVisible(false); updateControlsPicker(); syncFields()
             }
         },
@@ -811,6 +821,23 @@ class LayoutEditorActivity : ComponentActivity() {
             }
             .setNegativeButton("Cancel", null)
             .show()
+    }
+
+    private fun confirmDeletePreset(name: String) {
+        confirm("Delete \"$name\"?", "The saved preset is removed. The layout you're editing now stays as it is.", "Delete preset") {
+            val deleted = BUILTIN_PRESET_COUNT + settings.savedHudPresetNames().indexOf(name)
+            settings.deleteHudPreset(name)
+            selectedPresetIndex = when {
+                selectedPresetIndex == deleted -> 0 // it was in use: the picker shows Full again; the layout itself is unchanged
+                selectedPresetIndex > deleted -> selectedPresetIndex - 1 // the list closed up
+                else -> selectedPresetIndex
+            }
+            if (::presetPicker.isInitialized) {
+                presetPicker.adapter = AppUi.spinnerAdapter(this, presetLabels())
+                presetPicker.setSelection(selectedPresetIndex)
+            }
+            refreshComposeUi()
+        }
     }
 
     private fun confirmDeleteFolder(id: String) {
@@ -1182,6 +1209,7 @@ class LayoutEditorActivity : ComponentActivity() {
             ControllerBinding("Left trigger", "Xbox LT · analog trigger", "Trigger pressure is passed through."),
             ControllerBinding("Left bumper", "Xbox LB", "Button state remains active while pressed."),
             ControllerBinding("Left stick", "Left stick axes · X / Y", "Analog movement while the stick is held."),
+            ControllerBinding("Left stick click", "Xbox LS click · L3", "Button state remains active while pressed."),
             ControllerBinding("D-pad Up", "Xbox D-pad Up", "Direction is passed through while pressed."),
             ControllerBinding("D-pad Down", "Xbox D-pad Down", "Direction is passed through while pressed."),
             ControllerBinding("D-pad Left", "Xbox D-pad Left", "Direction is passed through while pressed."),
@@ -1190,6 +1218,7 @@ class LayoutEditorActivity : ComponentActivity() {
             ControllerBinding("Right trigger", "Xbox RT · analog trigger", "Trigger pressure is passed through."),
             ControllerBinding("Right bumper", "Xbox RB", "Button state remains active while pressed."),
             ControllerBinding("Right stick", "Right stick axes · RX / RY", "Analog camera movement while the stick is held."),
+            ControllerBinding("Right stick click", "Xbox RS click · R3", "Button state remains active while pressed."),
             ControllerBinding("Y", "Xbox Y", "Button state remains active while pressed."),
             ControllerBinding("X", "Xbox X", "Button state remains active while pressed."),
             ControllerBinding("B", "Xbox B", "Button state remains active while pressed."),

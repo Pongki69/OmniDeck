@@ -68,10 +68,10 @@ public partial class LibraryPage : UserControl
             drift.Y = -e.VerticalOffset * 0.4;
             DetailBackdrop.Opacity = Math.Max(0, 1 - e.VerticalOffset / 520);
         };
-        HeroPlayGlyph.Content = OnAccentGlyph("A");
+        HeroPlayGlyph.Content = PadGlyphs.LiveChip(true, OnAccentGlyph); // A, or B when they're swapped
         PadGlyphs.PadOnly(HeroPlayGlyph); // the "A" shows only while a controller is in use
         PadGlyphs.PadOnly(PlayGlyph);
-        PlayGlyph.Content = OnAccentGlyph("A");
+        PlayGlyph.Content = PadGlyphs.LiveChip(true, OnAccentGlyph);
         HeroCover.SizeChanged += (_, e) =>
         {
             if (Math.Abs(e.PreviousSize.Width - e.NewSize.Width) > 1 || Math.Abs(e.PreviousSize.Height - e.NewSize.Height) > 1) ShowHero();
@@ -545,7 +545,7 @@ public partial class LibraryPage : UserControl
     private bool _hasTrailer;
 
     /// <summary>
-    /// A game with a trailer plays it, muted and looping, on the right of the title and buttons; the cover stays on
+    /// A game with a trailer plays it, with sound and looping, on the right of the title and buttons; the cover stays on
     /// the left. Narrow windows have no room for it, so it stays off there.
     /// </summary>
     private void ShowTrailer(GameEntry g)
@@ -583,7 +583,7 @@ public partial class LibraryPage : UserControl
         {
             foreach (var each in cards) { each.ClearValue(Border.BackgroundProperty); each.ClearValue(Border.BorderBrushProperty); }
             DetailCaption.ClearValue(TextBlock.ForegroundProperty);
-            BackdropGlowStop.Color = Color.FromArgb(0x28, 0x78, 0xF0, 0xC8);
+            BackdropGlowStop.Color = Theme.A(0x28);
             foreach (var s in shadows) if (s.Effect is System.Windows.Media.Effects.DropShadowEffect fx) { fx.Color = Colors.Black; fx.Opacity = 0.6; }
             return;
         }
@@ -671,7 +671,7 @@ public partial class LibraryPage : UserControl
     /// </summary>
     private Button ProfileRow(GameEntry g)
     {
-        var effective = g.Profile.Over(_app.Settings.Current.DefaultProfile);
+        var effective = g.Profile.Clone(); // without its own profile, a game follows the phone
         var parts = new List<string>();
         if (effective.MaxHeight is int h) parts.Add(h >= 2160 ? "Native" : $"{h}p");
         if (effective.Fps is int f) parts.Add($"{f} FPS");
@@ -756,6 +756,7 @@ public partial class LibraryPage : UserControl
         }
         if (GameLauncher.Launch(g, out string? problem))
         {
+            NavSounds.Play(NavSounds.Cue.Launch);
             _app.Tracker.NoteLaunched(g.Id);
             _app.Library.Update(g.Id, e => e.LastPlayed = DateTime.Now);
             Toast.Show($"Starting {g.Name}");
@@ -793,6 +794,7 @@ public partial class LibraryPage : UserControl
         {
             e.Name = r.Name;
             e.ExePath = r.ExePath;
+            e.LauncherPath = r.LauncherPath;
             e.Arguments = r.Arguments;
             e.CoverPath = r.CoverPath;
             e.CoverCrop = r.CoverCrop;
@@ -826,15 +828,34 @@ public partial class LibraryPage : UserControl
         if (dialog.ShowDialog(Window.GetWindow(this)) != true) return;
         var game = LibraryScanner.FromExe(dialog.FileName);
         game.CoverPath = CoverArt.FromExeIcon(game.Id, dialog.FileName);
-        if (_app.Library.Merge(new[] { game }) == 0)
+        if (_app.Library.Snapshot().Any(g => string.Equals(g.ExePath, game.ExePath, StringComparison.OrdinalIgnoreCase) || g.Id == game.Id))
         {
+            // No cleanup of the icon: it has the existing entry's file name, so it's that game's cover.
             Toast.Show("That game is already in the library");
             return;
         }
+        game.LauncherPath = AskForLauncher(game);
+        _app.Library.Merge(new[] { game });
         _selectedId = game.Id;
         AllTab.IsChecked = true;
         Refresh();
-        Toast.Show($"Added {game.Name}");
+        Toast.Show(game.LauncherPath != null ? $"Added {game.Name}. Play opens {Path.GetFileName(game.LauncherPath)} first" : $"Added {game.Name}");
+    }
+
+    /// <summary>
+    /// If the game's folder has a launcher next to (or above) the program the user picked, offers to start
+    /// the game through it. Returns the launcher to use, or null to start the game directly.
+    /// </summary>
+    private string? AskForLauncher(GameEntry game)
+    {
+        var launchers = LibraryScanner.FindLaunchers(game.ExePath!);
+        if (launchers.Count == 0) return null;
+        string first = launchers[0];
+        string more = launchers.Count > 1 ? $"\n\n(There are {launchers.Count} launchers there; you can pick another in Edit game.)" : "";
+        var answer = MessageBox.Show(Window.GetWindow(this),
+            $"{game.Name} has a launcher:\n{first}\n\nStart the game through it when you press Play? OmniDeck still counts playtime from the game itself, not the launcher.{more}",
+            "Start through the launcher?", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.Yes);
+        return answer == MessageBoxResult.Yes ? first : null;
     }
 
     private void OnAddFolder(object sender, RoutedEventArgs e)

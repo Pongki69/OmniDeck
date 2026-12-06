@@ -6,7 +6,6 @@ import android.media.AudioTrack
 import com.remotegamestreamer.client.net.Protocol
 import com.remotegamestreamer.client.net.StreamCipher
 import java.net.DatagramPacket
-import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.SocketException
 import java.nio.ByteBuffer
@@ -18,7 +17,7 @@ import java.nio.ByteOrder
  * [gainPercent] is the stream volume, 0 to 150, separate from the phone's media volume.
  */
 class AudioPlayer(
-    private val socket: DatagramSocket,
+    private val socket: com.remotegamestreamer.client.net.PacketChannel,
     private val host: InetAddress,
     sampleRate: Int,
     private val cipher: StreamCipher,
@@ -27,7 +26,12 @@ class AudioPlayer(
 ) {
     private val track: AudioTrack
     private var thread: Thread? = null
-    private val gain = gainPercent.coerceIn(0, MAX_GAIN_PERCENT) / 100f
+    @Volatile private var gain = gainPercent.coerceIn(0, MAX_GAIN_PERCENT) / 100f
+
+    /** Changes the stream volume while playing (Settings opened over the stream). */
+    fun setGainPercent(percent: Int) {
+        gain = percent.coerceIn(0, MAX_GAIN_PERCENT) / 100f
+    }
     @Volatile private var running = false
 
     init {
@@ -68,7 +72,7 @@ class AudioPlayer(
 
         while (running) {
             try {
-                socket.receive(packet)
+                socket.receive(packet, 0)
             } catch (_: SocketException) {
                 return // socket closed on teardown
             }

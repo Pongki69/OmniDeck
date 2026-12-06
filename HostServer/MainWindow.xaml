@@ -13,6 +13,26 @@
     </WindowChrome.WindowChrome>
 
     <Window.Resources>
+        <!-- The backdrop's slow ambient motion: 30 frames a second at most, started and paused from code
+             (it rests whenever the window isn't in front, so it never costs anything during a game). -->
+        <Storyboard x:Key="BackdropMotion" Timeline.DesiredFrameRate="30">
+            <DoubleAnimation Storyboard.TargetName="BackdropGlowAShift" Storyboard.TargetProperty="X" From="-160" To="200" Duration="0:0:23" AutoReverse="True" RepeatBehavior="Forever">
+                <DoubleAnimation.EasingFunction><SineEase EasingMode="EaseInOut" /></DoubleAnimation.EasingFunction>
+            </DoubleAnimation>
+            <DoubleAnimation Storyboard.TargetName="BackdropGlowAShift" Storyboard.TargetProperty="Y" From="20" To="-30" Duration="0:0:17" AutoReverse="True" RepeatBehavior="Forever">
+                <DoubleAnimation.EasingFunction><SineEase EasingMode="EaseInOut" /></DoubleAnimation.EasingFunction>
+            </DoubleAnimation>
+            <DoubleAnimation Storyboard.TargetName="BackdropGlowA" Storyboard.TargetProperty="Opacity" From="0.65" To="1" Duration="0:0:9" AutoReverse="True" RepeatBehavior="Forever">
+                <DoubleAnimation.EasingFunction><SineEase EasingMode="EaseInOut" /></DoubleAnimation.EasingFunction>
+            </DoubleAnimation>
+            <DoubleAnimation Storyboard.TargetName="BackdropGlowBShift" Storyboard.TargetProperty="X" From="180" To="-220" Duration="0:0:29" AutoReverse="True" RepeatBehavior="Forever">
+                <DoubleAnimation.EasingFunction><SineEase EasingMode="EaseInOut" /></DoubleAnimation.EasingFunction>
+            </DoubleAnimation>
+            <DoubleAnimation Storyboard.TargetName="BackdropGlowB" Storyboard.TargetProperty="Opacity" From="1" To="0.6" Duration="0:0:12" AutoReverse="True" RepeatBehavior="Forever">
+                <DoubleAnimation.EasingFunction><SineEase EasingMode="EaseInOut" /></DoubleAnimation.EasingFunction>
+            </DoubleAnimation>
+            <RectAnimation Storyboard.TargetName="BackdropWaves" Storyboard.TargetProperty="Viewport" From="0,0,1200,200" To="-1200,0,1200,200" Duration="0:1:0" RepeatBehavior="Forever" />
+        </Storyboard>
         <!-- Page headline, like a console dashboard: big statement, quiet subtitle. -->
         <Style x:Key="PageHeadline" TargetType="TextBlock">
             <Setter Property="Foreground" Value="{StaticResource Text}" />
@@ -31,7 +51,7 @@
                         <Border BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" Padding="0,11">
                             <DockPanel>
                                 <Grid DockPanel.Dock="Left" Width="24" Height="24" Margin="0,0,14,0" VerticalAlignment="Top">
-                                    <Ellipse Fill="{StaticResource AccentContainer}" Stroke="#4078F0C8" StrokeThickness="1" />
+                                    <Ellipse Fill="{StaticResource AccentContainer}" Stroke="{StaticResource AccentB40}" StrokeThickness="1" />
                                     <TextBlock Text="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" Foreground="{StaticResource AccentText}" FontSize="12" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-1,0,0" />
                                 </Grid>
                                 <TextBlock Text="{Binding Content, RelativeSource={RelativeSource TemplatedParent}}" Foreground="{StaticResource TabText}" FontSize="14" TextWrapping="Wrap" VerticalAlignment="Center" />
@@ -114,6 +134,120 @@
                 <RowDefinition Height="*" />
             </Grid.RowDefinitions>
 
+            <!-- ======================= Backdrop: what the empty space shows ======================= -->
+            <!-- Two faint glows and a fine dot grid that fades out downwards, like a console dashboard's
+                 ambient wallpaper. All 3–10 % strength so cards and text stay the focus. Static and
+                 hit-test free, so it costs nothing while streaming and never takes a click. -->
+            <Grid x:Name="Backdrop" Grid.RowSpan="2" IsHitTestVisible="False" Focusable="False">
+                <Rectangle>
+                    <Rectangle.Fill>
+                        <RadialGradientBrush Center="0.1,0" GradientOrigin="0.1,0" RadiusX="0.7" RadiusY="0.9">
+                            <GradientStop Color="{StaticResource AccentC1C}" Offset="0" />
+                            <GradientStop Color="{StaticResource AccentC0A}" Offset="0.45" />
+                            <GradientStop Color="{StaticResource AccentC00}" Offset="1" />
+                        </RadialGradientBrush>
+                    </Rectangle.Fill>
+                </Rectangle>
+                <Rectangle>
+                    <Rectangle.Fill>
+                        <RadialGradientBrush Center="0.95,1" GradientOrigin="0.95,1" RadiusX="0.65" RadiusY="0.8">
+                            <GradientStop Color="#185A8CFF" Offset="0" />
+                            <GradientStop Color="#085A8CFF" Offset="0.5" />
+                            <GradientStop Color="#005A8CFF" Offset="1" />
+                        </RadialGradientBrush>
+                    </Rectangle.Fill>
+                </Rectangle>
+                <Rectangle>
+                    <Rectangle.Fill>
+                        <DrawingBrush TileMode="Tile" Stretch="None" Viewport="0,0,26,26" ViewportUnits="Absolute"
+                                      Viewbox="0,0,26,26" ViewboxUnits="Absolute" RenderOptions.CachingHint="Cache">
+                            <DrawingBrush.Drawing>
+                                <DrawingGroup>
+                                    <GeometryDrawing Brush="Transparent">
+                                        <GeometryDrawing.Geometry>
+                                            <RectangleGeometry Rect="0,0,26,26" />
+                                        </GeometryDrawing.Geometry>
+                                    </GeometryDrawing>
+                                    <GeometryDrawing Brush="#14FFFFFF">
+                                        <GeometryDrawing.Geometry>
+                                            <EllipseGeometry Center="13,13" RadiusX="1" RadiusY="1" />
+                                        </GeometryDrawing.Geometry>
+                                    </GeometryDrawing>
+                                </DrawingGroup>
+                            </DrawingBrush.Drawing>
+                        </DrawingBrush>
+                    </Rectangle.Fill>
+                    <Rectangle.OpacityMask>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                            <GradientStop Color="#FF000000" Offset="0" />
+                            <GradientStop Color="#33000000" Offset="0.5" />
+                            <GradientStop Color="#C0000000" Offset="1" />
+                        </LinearGradientBrush>
+                    </Rectangle.OpacityMask>
+                </Rectangle>
+
+                <!-- The lower half: two light pools that drift and breathe, and faint waves gliding along the floor. -->
+                <Rectangle x:Name="BackdropGlowA" Height="520" VerticalAlignment="Bottom" Margin="-260,0,-260,-220">
+                    <Rectangle.Fill>
+                        <RadialGradientBrush Center="0.32,0.5" GradientOrigin="0.32,0.5" RadiusX="0.32" RadiusY="0.5">
+                            <GradientStop Color="{StaticResource AccentC24}" Offset="0" />
+                            <GradientStop Color="{StaticResource AccentC0C}" Offset="0.5" />
+                            <GradientStop Color="{StaticResource AccentC00}" Offset="1" />
+                        </RadialGradientBrush>
+                    </Rectangle.Fill>
+                    <Rectangle.RenderTransform>
+                        <TranslateTransform x:Name="BackdropGlowAShift" />
+                    </Rectangle.RenderTransform>
+                </Rectangle>
+                <Rectangle x:Name="BackdropGlowB" Height="460" VerticalAlignment="Bottom" Margin="-260,0,-260,-200">
+                    <Rectangle.Fill>
+                        <RadialGradientBrush Center="0.7,0.5" GradientOrigin="0.7,0.5" RadiusX="0.3" RadiusY="0.5">
+                            <GradientStop Color="#225A8CFF" Offset="0" />
+                            <GradientStop Color="#0A5A8CFF" Offset="0.5" />
+                            <GradientStop Color="#005A8CFF" Offset="1" />
+                        </RadialGradientBrush>
+                    </Rectangle.Fill>
+                    <Rectangle.RenderTransform>
+                        <TranslateTransform x:Name="BackdropGlowBShift" />
+                    </Rectangle.RenderTransform>
+                </Rectangle>
+                <Rectangle Height="200" VerticalAlignment="Bottom" Margin="0,0,0,40">
+                    <Rectangle.Fill>
+                        <DrawingBrush x:Name="BackdropWaves" TileMode="Tile" Stretch="None" Viewport="0,0,1200,200" ViewportUnits="Absolute"
+                                      Viewbox="0,0,1200,200" ViewboxUnits="Absolute">
+                            <DrawingBrush.Drawing>
+                                <DrawingGroup>
+                                    <GeometryDrawing Brush="Transparent">
+                                        <GeometryDrawing.Geometry>
+                                            <RectangleGeometry Rect="0,0,1200,200" />
+                                        </GeometryDrawing.Geometry>
+                                    </GeometryDrawing>
+                                    <!-- Each curve repeats exactly every 1200 px, so the tiles join without a seam. -->
+                                    <GeometryDrawing Geometry="M0,100 C100,62 200,62 300,100 S500,138 600,100 S800,62 900,100 S1100,138 1200,100">
+                                        <GeometryDrawing.Pen>
+                                            <Pen Brush="{StaticResource AccentB26}" Thickness="1.3" />
+                                        </GeometryDrawing.Pen>
+                                    </GeometryDrawing>
+                                    <GeometryDrawing Geometry="M0,140 C200,112 400,112 600,140 S1000,168 1200,140">
+                                        <GeometryDrawing.Pen>
+                                            <Pen Brush="#1C8CB4FF" Thickness="1" />
+                                        </GeometryDrawing.Pen>
+                                    </GeometryDrawing>
+                                </DrawingGroup>
+                            </DrawingBrush.Drawing>
+                        </DrawingBrush>
+                    </Rectangle.Fill>
+                    <Rectangle.OpacityMask>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                            <GradientStop Color="#00000000" Offset="0" />
+                            <GradientStop Color="#FF000000" Offset="0.3" />
+                            <GradientStop Color="#FF000000" Offset="0.7" />
+                            <GradientStop Color="#00000000" Offset="1" />
+                        </LinearGradientBrush>
+                    </Rectangle.OpacityMask>
+                </Rectangle>
+            </Grid>
+
             <!-- ======================= Header: brand, console tabs, status, window buttons ======================= -->
             <!-- The whole header drags the window; its controls opt out of the caption. -->
             <Grid x:Name="Header">
@@ -125,11 +259,8 @@
 
                 <Border Grid.ColumnSpan="3" Height="1" VerticalAlignment="Bottom" Background="{StaticResource Rim}" />
                 <StackPanel x:Name="BrandPanel" Orientation="Horizontal" Margin="28,0,28,0" VerticalAlignment="Center">
-                    <!-- Diamond mark: an outlined diamond around a filled one, in the accent -->
-                    <Grid Width="28" Height="28" VerticalAlignment="Center">
-                        <Path Data="M14,1.5 L26.5,14 L14,26.5 L1.5,14 Z" Stroke="{StaticResource Accent}" StrokeThickness="2.2" StrokeLineJoin="Round" />
-                        <Path Data="M14,8.5 L19.5,14 L14,19.5 L8.5,14 Z" Fill="{StaticResource Accent}" />
-                    </Grid>
+                    <!-- The "OD" mark (BrandLogo), set from code so it follows the theme colour -->
+                    <ContentControl x:Name="BrandMark" Focusable="False" IsTabStop="False" VerticalAlignment="Center" />
                     <TextBlock x:Name="BrandText" Text="OmniDeck" Foreground="{StaticResource Text}" FontSize="19" FontWeight="Bold" Margin="14,0,0,1" VerticalAlignment="Center" />
                 </StackPanel>
 
@@ -137,7 +268,7 @@
                 <Grid x:Name="TabArea" Grid.Column="1">
                 <Border x:Name="TabIndicator" Height="3" CornerRadius="1.5" Background="{StaticResource Accent}" VerticalAlignment="Bottom" HorizontalAlignment="Left" Width="0" IsHitTestVisible="False">
                     <Border.RenderTransform><TranslateTransform x:Name="TabIndicatorShift" /></Border.RenderTransform>
-                    <Border.Effect><DropShadowEffect Color="#78F0C8" BlurRadius="14" ShadowDepth="0" Opacity="0.75" /></Border.Effect>
+                    <Border.Effect><DropShadowEffect Color="{StaticResource AccentColor}" BlurRadius="14" ShadowDepth="0" Opacity="0.75" /></Border.Effect>
                 </Border>
                 <StackPanel x:Name="TabStrip" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Left" WindowChrome.IsHitTestVisibleInChrome="True">
                     <RadioButton x:Name="NavHome" Style="{StaticResource TopTab}" Tag="&#xE80F;" Content="Home" GroupName="Nav" IsChecked="True" Checked="OnNavigate" />

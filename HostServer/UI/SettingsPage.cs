@@ -10,7 +10,7 @@ using RemoteGameStreamer.Host.Settings;
 
 namespace RemoteGameStreamer.Host.UI;
 
-public enum SettingsCategory { Streaming, DisplaySound, Controller, Network, System }
+public enum SettingsCategory { Streaming, Appearance, Controller, Network, System }
 
 /// <summary>
 /// "Make it your console.": settings in five categories down the left, each a set of value rows that a
@@ -60,6 +60,10 @@ public sealed class SettingsPage : UserControl
     public event Action? ExportDiagnosticsRequested;
     public event Action? CheckUpdatesRequested;
     public event Action? PairPhoneRequested;
+    /// <summary>The user asked to restart OmniDeck (to apply a new theme colour).</summary>
+    public event Action? RestartRequested;
+    /// <summary>The user asked to watch the logo intro.</summary>
+    public event Action? IntroRequested;
 
     public SettingsPage(AppServices app)
     {
@@ -77,7 +81,7 @@ public sealed class SettingsPage : UserControl
         foreach (var (category, label, glyph) in new[]
         {
             (SettingsCategory.Streaming, "Streaming", ""),
-            (SettingsCategory.DisplaySound, "Display & sound", ""),
+            (SettingsCategory.Appearance, "Appearance", ""),
             (SettingsCategory.Controller, "Controller", ""),
             (SettingsCategory.Network, "Network", ""),
             (SettingsCategory.System, "System", ""),
@@ -90,15 +94,15 @@ public sealed class SettingsPage : UserControl
         }
 
         var infoText = new StackPanel();
-        infoText.Children.Add(new TextBlock { Text = "PHONE DECIDES", Foreground = Forms.Res("AccentText"), FontSize = 11.5, FontWeight = FontWeights.Bold });
+        infoText.Children.Add(new TextBlock { Text = "FOLLOWS YOUR PHONE", Foreground = Forms.Res("AccentText"), FontSize = 11.5, FontWeight = FontWeights.Bold });
         infoText.Children.Add(new TextBlock
         {
-            Text = "Leave a setting on \"Phone decides\" to use the phone app's preference. Games can have their own profile too.",
+            Text = "Resolution, frame rate and the rest come from the phone app. Games can still have their own profile in the Library.",
             Foreground = Forms.Res("TabText"), FontSize = 13, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0), LineHeight = 19,
         });
         _info = new Border
         {
-            Background = Forms.Res("AccentContainer"), BorderBrush = new SolidColorBrush(Color.FromArgb(0x33, 0x78, 0xF0, 0xC8)), BorderThickness = new Thickness(1),
+            Background = Forms.Res("AccentContainer"), BorderBrush = new SolidColorBrush(Theme.A(0x33)), BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(14), Padding = new Thickness(18, 16, 18, 18), Margin = new Thickness(0, 20, 0, 0), Child = infoText,
         };
         _side.Children.Add(_info);
@@ -183,8 +187,8 @@ public sealed class SettingsPage : UserControl
         if (_categories[category].IsChecked != true) _categories[category].IsChecked = true; // raises Checked, which comes back here
         (string head, string c1, string c2) = category switch
         {
-            SettingsCategory.Streaming => ("Make it your console.", "Global settings", "Games can use their own profile"),
-            SettingsCategory.DisplaySound => ("Your screen, your sound.", "Settings / Display & sound", "Applied when your phone connects"),
+            SettingsCategory.Streaming => ("Make it your console.", "Settings / Streaming", "Stream from your phone, display and sound on the PC"),
+            SettingsCategory.Appearance => ("Make it yours.", "Settings / Appearance", "Colour, intro and performance overlay"),
             SettingsCategory.Controller => ("Every button. Under your control.", "Settings / Controller", "Works with any Xbox-compatible controller"),
             SettingsCategory.Network => ("Your PC, on your network.", "Settings / Network", "How your phone finds this PC"),
             _ => ("Runs quietly. Ready when you are.", "Settings / System", $"OmniDeck {Version}"),
@@ -195,7 +199,7 @@ public sealed class SettingsPage : UserControl
         _content.Content = category switch
         {
             SettingsCategory.Streaming => StreamingPage(),
-            SettingsCategory.DisplaySound => DisplayPage(),
+            SettingsCategory.Appearance => AppearancePage(),
             SettingsCategory.Controller => ControllerPage(),
             SettingsCategory.Network => NetworkPage(),
             _ => SystemPage(),
@@ -248,29 +252,44 @@ public sealed class SettingsPage : UserControl
 
     // ---------------- Streaming ----------------
 
-    private UIElement StreamingPage() => Pair(ProfileCard(), DisplayCard());
+    private UIElement StreamingPage() => Pair(Stack(ProfileCard(), CustomSizeCard()), DisplayCard());
 
+    /// <summary>Lets the page show what a phone just sent, if it's open.</summary>
+    public void RefreshIfShown()
+    {
+        if (IsVisible) ShowCategory(_current, focusContent: false);
+    }
+
+    /// <summary>
+    /// The stream follows the phone: its resolution, frame rate, bitrate, codec and playback, shown here as the phone
+    /// last sent them. They're changed on the phone. A game's own profile (in the Library) still applies to that game.
+    /// </summary>
     private Border ProfileCard()
     {
-        var p = S.DefaultProfile;
-        const string phone = "Phone decides";
-        var preset = Forms.ChoiceRow("Quick preset",
-            QualityPresets.Cycle.Select(q => (QualityPresets.Label(q), q)).ToList(),
-            () => QualityPresets.Detect(p),
-            q => { QualityPresets.Apply(p, q); Save(); Dispatcher.BeginInvoke(() => ShowCategory(_current, focusContent: false)); },
-            "Fills in the rows below. The codec is left as it is.", otherLabel: _ => "Custom");
-        return Forms.MenuCard("Stream profile", "The default for every game.",
-            preset.Button,
-            Forms.ChoiceRow("Resolution", new (string, int?)[] { (phone, null), ("720p", 720), ("1080p", 1080), ("1440p", 1440), ("Native (up to 4K)", 2160) },
-                () => p.MaxHeight, v => { p.MaxHeight = v; Save(); }, otherLabel: v => $"{v}p").Button,
-            Forms.ChoiceRow("Frame rate cap", new (string, int?)[] { (phone, null), ("30 FPS", 30), ("60 FPS", 60), ("90 FPS", 90), ("120 FPS", 120), ("144 FPS", 144) },
-                () => p.Fps, v => { p.Fps = v; Save(); }, otherLabel: v => $"{v} FPS").Button,
-            Forms.ChoiceRow("Bitrate", new[] { (phone, (int?)null) }.Concat(new[] { 10, 20, 30, 35, 50, 80, 100, 150, 200, 300 }.Select(b => ($"{b} Mbps", (int?)b))).ToList(),
-                () => p.BitrateMbps, v => { p.BitrateMbps = v; Save(); }, otherLabel: v => $"{v} Mbps").Button,
-            Forms.ChoiceRow("Video codec", new (string, VideoCodec?)[] { (phone, null), ("H.264", VideoCodec.H264), ("HEVC", VideoCodec.Hevc), ("AV1", VideoCodec.Av1) },
-                () => p.Codec, v => { p.Codec = v; Save(); }, "Only steps down from what the phone asks for.").Button,
-            Forms.ChoiceRow("Playback on phone", new (string, PlaybackMode?)[] { (phone, null), ("Smooth", PlaybackMode.Smooth), ("Lowest latency", PlaybackMode.LowestLatency) },
-                () => p.Playback, v => { p.Playback = v; Save(); }).Button);
+        var last = S.LastPhoneRequest;
+        string Show(string? value) => value ?? "Connect your phone";
+        string? res = last == null ? null : last.MaxHeight is 0 or >= 2160 ? "Native" : $"{last.MaxHeight}p";
+        string? fps = last?.Fps > 0 ? $"{last.Fps} FPS" : null;
+        string? rate = last?.BitrateMbps > 0 ? $"{last.BitrateMbps} Mbps" : null;
+        string? codec = last?.Codec switch { VideoCodec.Hevc => "HEVC", VideoCodec.Av1 => "AV1", VideoCodec.H264 => "H.264", _ => null };
+        string? mode = last?.Mode switch { LatencyProfile.UltraLow => "Ultra-low", LatencyProfile.HighQuality => "Quality", LatencyProfile.Balanced => "Balanced", _ => null };
+        string? playback = last?.SmoothPlayback switch { true => "Smooth", false => "Lowest latency", _ => last == null ? null : "Set on the phone" };
+        const string where = "Change it in the phone app: Settings › Video";
+        MenuItemRow Row(string label, string? value)
+        {
+            var row = Forms.MenuRow(label, Show(value), () => Toast.Show(where), "", where);
+            row.Value.Foreground = Forms.Res(value == null ? "Muted" : "AccentText");
+            return row;
+        }
+        return Forms.MenuCard("Stream", last == null
+                ? "Follows your phone's settings. They show here once your phone connects."
+                : "Follows your phone's settings, updated each time it connects. A game's own profile in the Library still applies to that game.",
+            Row("Resolution", res).Button,
+            Row("Frame rate", fps).Button,
+            Row("Bitrate", rate).Button,
+            Row("Video codec", codec).Button,
+            Row("Streaming mode", mode).Button,
+            Row("Playback on phone", playback).Button);
     }
 
     private Border DisplayCard()
@@ -320,9 +339,9 @@ public sealed class SettingsPage : UserControl
             device.Button);
     }
 
-    // ---------------- Display & sound ----------------
+    // ---------------- Appearance ----------------
 
-    private UIElement DisplayPage()
+    private Border CustomSizeCard()
     {
         var a = S.Automation;
         TextBox SizeBox(int value, string name)
@@ -355,12 +374,41 @@ public sealed class SettingsPage : UserControl
         sizeRow.Children.Add(boxes);
         sizeRow.Children.Add(new TextBlock { Text = "Width × height", Foreground = Forms.Res("Text"), FontSize = 14.5, VerticalAlignment = VerticalAlignment.Center });
         var custom = Forms.MenuCard("Custom display size", "Any size from 640×360 to 7680×4320. Phone sizes (20:9) fill the phone without black bars.", sizeRow);
+        custom.Margin = new Thickness(0, 18, 0, 0);
+        return custom;
+    }
 
+    private UIElement AppearancePage()
+    {
+
+        UIElement Item(string label, Func<OverlayItems, bool> get, Action<OverlayItems, bool> set, string? hint = null) =>
+            Forms.ToggleRow(label, () => get(S.OverlayItems), v => { set(S.OverlayItems, v); SaveApp(); }, hint).Button;
         var overlay = Forms.MenuCard("Performance overlay", "A small always-on-top readout of FPS, CPU and GPU. It shows on the phone too.",
             Forms.ToggleRow("Show the overlay", () => S.TelemetryOverlay, v => { S.TelemetryOverlay = v; SaveApp(); }).Button,
             Forms.ChoiceRow("Corner", new[] { ("Top right", OverlayCorner.TopRight), ("Top left", OverlayCorner.TopLeft), ("Bottom right", OverlayCorner.BottomRight), ("Bottom left", OverlayCorner.BottomLeft) },
-                () => S.OverlayCorner, v => { S.OverlayCorner = v; SaveApp(); }).Button);
-        return Stack(Pair(DisplayCard(), Stack(custom, overlay)));
+                () => S.OverlayCorner, v => { S.OverlayCorner = v; SaveApp(); }).Button,
+            Item("Game FPS", o => o.Fps, (o, v) => o.Fps = v, "Needs PresentMon (see the Performance page)"),
+            Item("Frametime", o => o.FrameTime, (o, v) => o.FrameTime = v, "Average time per frame, in milliseconds"),
+            Item("CPU usage", o => o.CpuUsage, (o, v) => o.CpuUsage = v),
+            Item("CPU temperature", o => o.CpuTemperature, (o, v) => o.CpuTemperature = v),
+            Item("CPU power", o => o.CpuPower, (o, v) => o.CpuPower = v, "Intel: built in. AMD Ryzen: run HWiNFO with Shared Memory Support on"),
+            Item("GPU usage", o => o.GpuUsage, (o, v) => o.GpuUsage = v),
+            Item("GPU temperature", o => o.GpuTemperature, (o, v) => o.GpuTemperature = v),
+            Item("GPU power", o => o.GpuPower, (o, v) => o.GpuPower = v, "From the AMD or NVIDIA driver"),
+            Item("Stream stats", o => o.Stream, (o, v) => o.Stream = v, "FPS, bitrate and connection while the phone streams"));
+        var theme = Forms.MenuCard("Theme colour", "The accent across the whole app: tabs, focus rings, buttons, glows and the background.",
+            Forms.ChoiceRow("Accent colour", Theme.Choices, () => S.ThemeColor, v =>
+            {
+                S.ThemeColor = v;
+                SaveApp();
+                Toast.Show(v == Theme.Current ? "That's the colour in use" : "Restart OmniDeck to see the new colour");
+            }).Button,
+            Forms.MenuRow("Apply now", "Restart OmniDeck", () => RestartRequested?.Invoke(), "→",
+                "Closes and reopens OmniDeck. A stream in progress ends.").Button,
+            Forms.ToggleRow("Intro animation", () => S.PlayIntro, v => { S.PlayIntro = v; SaveApp(); },
+                "The logo builds itself when OmniDeck opens. Any button skips it").Button,
+            Forms.MenuRow("Preview the intro", "Play", () => IntroRequested?.Invoke(), "→").Button);
+        return Pair(theme, overlay);
     }
 
     // ---------------- Controller ----------------
@@ -412,7 +460,7 @@ public sealed class SettingsPage : UserControl
         bannerRow.Children.Add(Forms.Horizontal(dot, bannerText));
         var banner = new Border
         {
-            Background = Forms.Res("AccentContainer"), BorderBrush = new SolidColorBrush(Color.FromArgb(0x33, 0x78, 0xF0, 0xC8)), BorderThickness = new Thickness(1),
+            Background = Forms.Res("AccentContainer"), BorderBrush = new SolidColorBrush(Theme.A(0x33)), BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(14), Padding = new Thickness(22, 14, 16, 14), Child = bannerRow,
         };
 
@@ -425,7 +473,27 @@ public sealed class SettingsPage : UserControl
             Forms.ChoiceRow("Controller mode", new[] { ("Automatic", ControllerUiMode.Auto), ("Always on", ControllerUiMode.On), ("Off", ControllerUiMode.Off) },
                 () => S.EffectiveControllerMode, v => { S.ControllerMode = v; S.ControllerNavigation = v != ControllerUiMode.Off; SaveApp(); },
                 "Automatic: big targets and prompts while you use a controller").Button,
-            Forms.ToggleRow("Navigation sounds", () => S.NavigationSounds, v => { S.NavigationSounds = v; SaveApp(); }).Button,
+            Forms.ToggleRow("Navigation sounds", () => S.NavigationSounds, v =>
+            {
+                S.NavigationSounds = v;
+                SaveApp();
+                NavSounds.Enabled = v;
+                NavSounds.Play(NavSounds.Cue.Select); // heard only when turning them on
+            }, "Console-style menu sounds as you move and press, with a controller, mouse or keyboard").Button,
+            Forms.ChoiceRow("Sound volume", new[] { ("Quiet", 25), ("Medium", 50), ("Normal", 70), ("Loud", 100) },
+                () => S.NavigationSoundVolume, v =>
+                {
+                    S.NavigationSoundVolume = v;
+                    SaveApp();
+                    NavSounds.Volume = v / 100.0;
+                    NavSounds.Play(NavSounds.Cue.Select); // a sample at the new level
+                }, otherLabel: v => $"{v}%").Button,
+            Forms.ToggleRow("Confirm with B", () => S.ConfirmWithB, v =>
+            {
+                S.ConfirmWithB = v;
+                SaveApp();
+                ConfirmButtons.Swapped = v; // prompts and sounds follow straight away
+            }, "B selects and A goes back, like on a Nintendo console. When your phone connects, its own setting is used so the two always match.").Button,
             Forms.ToggleRow("Desktop mouse mode", () => S.DesktopMouse, v => { S.DesktopMouse = v; SaveApp(); },
                 "Hold the Xbox button: right stick moves, RT / LT click, X keyboard. Off while a game is in front.").Button,
             Forms.ChoiceRow("Library or Quick Menu", ChordChoices, () => c.ShowLibrary, v => { c.ShowLibrary = v; SaveApp(); }, "Hold ½ s. From a game: the library; in OmniDeck: the Quick Menu").Button,
@@ -440,7 +508,10 @@ public sealed class SettingsPage : UserControl
     {
         S.ControllerMode = ControllerUiMode.Auto;
         S.ControllerNavigation = true;
-        S.NavigationSounds = false;
+        S.NavigationSounds = true;
+        S.NavigationSoundVolume = 70;
+        S.ConfirmWithB = false;
+        ConfirmButtons.Swapped = false;
         S.DesktopMouse = false;
         S.Chords = new ChordSettings();
         SaveApp();
@@ -455,6 +526,13 @@ public sealed class SettingsPage : UserControl
         var status = _app.Engine.Status;
         bool serving = status.State is HostState.Waiting or HostState.Streaming;
         var rows = new List<UIElement>();
+        // The permanent ID: type it in the phone app instead of an address (the phone finds the PC on the network).
+        var idRow = Forms.MenuRow("PC ID", PcAccess.Format(S.DeviceId), () => Toast.Copy(S.DeviceId.ToString("D9"), "PC ID"), "",
+            "Never changes. Type it in the phone app instead of the address");
+        idRow.Value.Foreground = Forms.Res("AccentText");
+        idRow.Value.FontSize = 18;
+        idRow.Value.FontWeight = FontWeights.Bold;
+        rows.Add(idRow.Button);
         var addresses = serving ? status.Addresses ?? Array.Empty<PcAddress>() : Array.Empty<PcAddress>();
         if (addresses.Count == 0) rows.Add(Forms.MenuRow("PC address", "Server not running", null, "").Button);
         for (int i = 0; i < addresses.Count; i++)
@@ -479,7 +557,73 @@ public sealed class SettingsPage : UserControl
             "Same Wi-Fi on both devices works out of the box. Away from home, install Tailscale on the PC and the phone and use the VPN address. " +
             "OmniDeck only listens on your private networks; Windows may ask once to allow it through the firewall.", Tone.Accent);
         tips.Margin = new Thickness(0, 18, 0, 0);
-        return Stack(Pair(connect, phone), tips);
+        // Next to Mouse & keyboard: without the helper, admin windows (Task Manager) and UAC prompts ignore the phone.
+        var helper = new SecureDesktopCard { Margin = new Thickness(0, 18, 0, 0) };
+        return Stack(Pair(connect, phone), helper, AccessCard(), tips);
+    }
+
+    /// <summary>The access password: a phone that knows it connects without the one-time PIN.</summary>
+    private Border AccessCard()
+    {
+        bool has = S.AccessPasswordKey != null;
+        var box = new TextBox { MinHeight = 42, VerticalContentAlignment = VerticalAlignment.Center, ToolTip = $"At least {PcAccess.MinPasswordLength} characters" };
+        System.Windows.Automation.AutomationProperties.SetName(box, "New password");
+        void Apply()
+        {
+            string password = box.Text;
+            if (password.Length < PcAccess.MinPasswordLength)
+            {
+                Toast.Show($"Use at least {PcAccess.MinPasswordLength} characters.");
+                return;
+            }
+            S.AccessPasswordKey = SecretVault.Protect(PcAccess.Derive(password, S.DeviceId));
+            Save();
+            box.Clear();
+            Toast.Show("Password saved. Phones that know it connect without the PIN.");
+            Dispatcher.BeginInvoke(() => ShowCategory(_current, focusContent: false));
+        }
+        box.KeyDown += (_, e) => { if (e.Key == System.Windows.Input.Key.Enter) Apply(); };
+        var set = Forms.Button(has ? "Change password" : "Set password", Apply, primary: true);
+        set.Margin = new Thickness(12, 0, 0, 0);
+        set.MinWidth = 150;
+
+        // The box takes the width and the button sits beside it, so neither is ever cut off.
+        var entry = new Grid { Margin = new Thickness(0, 12, 0, 0) };
+        entry.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        entry.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        entry.Children.Add(box);
+        Grid.SetColumn(set, 1);
+        entry.Children.Add(set);
+        var editor = new StackPanel();
+        editor.Children.Add(new TextBlock { Text = has ? "New password" : "Choose a password", Foreground = Forms.Res("Text"), FontSize = 13.5 });
+        editor.Children.Add(new TextBlock
+        {
+            Text = $"At least {PcAccess.MinPasswordLength} characters. It shows while you type, so check no one is watching.",
+            Foreground = Forms.Res("Muted"), FontSize = 12.5, Margin = new Thickness(0, 3, 0, 0), TextWrapping = TextWrapping.Wrap,
+        });
+        editor.Children.Add(entry);
+
+        var rows = new List<UIElement>
+        {
+            Forms.Row("Password", new ContentControl { Content = Forms.Badge(has ? "On" : "Off", has ? Tone.Success : Tone.Neutral), Focusable = false, HorizontalAlignment = HorizontalAlignment.Right },
+                has ? "Your phone connects with one tap, no PIN" : "Without one, the phone needs the PIN each time"),
+            editor,
+        };
+        if (has)
+        {
+            var remove = Forms.Button("Remove password", () =>
+            {
+                S.AccessPasswordKey = null;
+                Save();
+                Toast.Show("Password removed. Phones need the PIN again.");
+                Dispatcher.BeginInvoke(() => ShowCategory(_current, focusContent: false));
+            }, style: "Ghost");
+            remove.HorizontalAlignment = HorizontalAlignment.Left;
+            rows.Add(remove);
+        }
+        var card = Forms.Card("Instant connect", "Like AnyDesk's unattended access: with a password, your phone reconnects from its list of PCs without a new PIN.", rows.ToArray());
+        card.Margin = new Thickness(0, 18, 0, 0);
+        return card;
     }
 
     // ---------------- System ----------------
@@ -504,6 +648,96 @@ public sealed class SettingsPage : UserControl
             Forms.MenuRow("Diagnostics", "Export", () => ExportDiagnosticsRequested?.Invoke(), "→",
                 "Logs, settings and system details in one zip. Never the PIN or the PC's private key.").Button);
 
-        return Stack(Pair(startup, Stack(playtime, about)), new SecureDesktopCard());
+        return Stack(Pair(Stack(startup, AccountCard()), Stack(playtime, about)));
+    }
+
+    private Cloud.AccountInfo? _shownAccount;
+    private bool _cloudWatched;
+    private bool _signingIn;
+
+    /// <summary>
+    /// Google account: sign in, sync status, restore from Drive, and Export / Import of the stats file
+    /// (those two work without an account).
+    /// </summary>
+    private UIElement AccountCard()
+    {
+        var cloud = _app.Cloud;
+        var export = Forms.MenuRow("Export play stats", "JSON file", () => StatsTransfer.Export(Window.GetWindow(this), _app), "→",
+            "Every game and session, to keep or move to another PC or the phone").Button;
+        var import = Forms.MenuRow("Import play stats", "", () => StatsTransfer.Import(Window.GetWindow(this), _app), "→",
+            "Adds a saved file's history. Nothing here is removed or doubled").Button;
+        if (!_cloudWatched)
+        {
+            _cloudWatched = true;
+            cloud.StatusChanged += () => Dispatcher.BeginInvoke(() =>
+            {
+                if (_current != SettingsCategory.System || !IsVisible) return;
+                if (cloud.Account?.Current != _shownAccount) RefreshIfShown();
+                else _syncRow?.Show(cloud.StatusText, cloud.LastError == null && cloud.LastSynced != null);
+            });
+        }
+        _shownAccount = cloud.Account?.Current;
+
+        if (!cloud.Configured)
+        {
+            return Forms.MenuCard("Google account", "Sign-in isn't set up in this build. Export and Import still work.",
+                Forms.MenuRow("Google sign-in", "Not set up", null, "", "Add cloud-config.json (see docs/CLOUD_SETUP.md)").Button, export, import);
+        }
+        if (_shownAccount is not { } user)
+        {
+            _syncRow = null;
+            return Forms.MenuCard("Google account", "Save your play stats to your account and back them up to Google Drive.",
+                Forms.MenuRow("Sign in with Google", _signingIn ? "Waiting for the browser…" : "", SignIn, "→",
+                    "Opens your browser. OmniDeck only gets your name, email and its own hidden Drive folder").Button,
+                export, import);
+        }
+        _syncRow = Forms.MenuRow("Sync now", cloud.StatusText, () => { _syncRow?.Show("Syncing…"); _ = cloud.SyncAsync(force: true, backup: true); }, "→",
+            "Totals go to your account; the full history is backed up to Drive");
+        _syncRow.Show(cloud.StatusText, cloud.LastError == null && cloud.LastSynced != null);
+        return Forms.MenuCard("Google account", $"Signed in as {user.Email}",
+            _syncRow.Button,
+            Forms.MenuRow("Restore from Google Drive", cloud.LastBackedUp is DateTime b ? $"Backed up {Library.GameEntry.FormatAgo(DateTime.Now - b).ToLowerInvariant()}" : "",
+                RestoreFromDrive, "→", "Adds the backed-up history to this PC, for example after a reinstall").Button,
+            export, import,
+            Forms.MenuRow("Sign out", "", () => { cloud.SignOut(); RefreshIfShown(); }, "→", "Your stats stay on this PC and in your account").Button);
+    }
+
+    private MenuItemRow? _syncRow;
+
+    private async void SignIn()
+    {
+        if (_signingIn) return;
+        _signingIn = true;
+        RefreshIfShown();
+        try
+        {
+            var info = await _app.Cloud.SignInAsync(CancellationToken.None);
+            Toast.Show($"Signed in as {info.Email}");
+        }
+        catch (Exception ex) when (ex is Cloud.CloudException or OperationCanceledException or System.Net.Http.HttpRequestException or System.Net.HttpListenerException or System.ComponentModel.Win32Exception)
+        {
+            AppLog.Warn($"Google sign-in: {ex.Message}");
+            Toast.Show(ex is OperationCanceledException ? "Sign-in wasn't finished" : "Couldn't sign in. Check the connection and try again");
+        }
+        finally
+        {
+            _signingIn = false;
+            RefreshIfShown();
+        }
+    }
+
+    private async void RestoreFromDrive()
+    {
+        Toast.Show("Restoring from Google Drive…");
+        try
+        {
+            var result = await _app.Cloud.RestoreAsync(CancellationToken.None);
+            Toast.Show(result is { } r ? StatsTransfer.Describe(r) : "There's no backup in your Google Drive yet");
+        }
+        catch (Exception ex) when (ex is Cloud.CloudException or System.Net.Http.HttpRequestException or TaskCanceledException or System.IO.InvalidDataException)
+        {
+            AppLog.Warn($"Restore from Drive: {ex.Message}");
+            Toast.Show("Couldn't restore from Google Drive. Try again later");
+        }
     }
 }

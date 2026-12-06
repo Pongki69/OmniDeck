@@ -1,6 +1,16 @@
 package com.remotegamestreamer.client
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -66,23 +76,28 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onEditLayout: () -> Unit,
     onCheckUpdates: () -> Unit,
+    /** Shown above the list when Settings is open over a running stream. */
+    liveNote: String? = null,
 ) {
     // Bumped when several settings change at once, so every control re-reads its value.
     var revision by remember { mutableIntStateOf(0) }
     var confirmReset by remember { mutableStateOf(false) }
+    // Like a phone's own Settings app: a list of areas, each opening its own page.
+    var page by rememberSaveable { mutableStateOf<String?>(null) }
+    BackHandler(enabled = page != null) { page = null }
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = Color.Transparent, // the theme's animated backdrop shows through
         topBar = {
             TopAppBar(
-                title = { Text("Settings", fontWeight = FontWeight.SemiBold) },
-                navigationIcon = { BackArrowButton(onBack) },
-                actions = { TextButton(onClick = { confirmReset = true }) { Text("Reset") } },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+                title = { Text(page ?: "Settings", fontWeight = FontWeight.SemiBold) },
+                navigationIcon = { BackArrowButton { if (page != null) page = null else onBack() } },
+                actions = { if (page == null) TextButton(onClick = { confirmReset = true }) { Text("Reset") } },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
             )
         },
     ) { padding ->
-        key(revision) {
+        key(revision, page) {
             Column(
                 Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp, vertical = 8.dp),
@@ -90,10 +105,37 @@ fun SettingsScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 val width = Modifier.fillMaxWidth().widthIn(max = 640.dp)
-                VideoSection(settings, codecs, width) { revision++ }
-                AudioSection(settings, width)
-                DisplaySection(settings, onEditLayout, width)
-                AppSection(settings, versionLabel, onCheckUpdates, width)
+                when (page) {
+                    PAGE_VIDEO -> VideoSection(settings, codecs, width) { revision++ }
+                    PAGE_AUDIO -> AudioSection(settings, width)
+                    PAGE_DISPLAY -> DisplaySection(settings, width)
+                    PAGE_APPEARANCE -> AppearanceSection(settings, width)
+                    PAGE_APP -> AppSection(settings, versionLabel, onCheckUpdates, width)
+                    PAGE_ACCOUNT -> AccountSection(width)
+                    else -> {
+                        if (liveNote != null) {
+                            Row(
+                                width.clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = .12f)).padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(Modifier.size(8.dp).clip(androidx.compose.foundation.shape.CircleShape).background(MaterialTheme.colorScheme.primary))
+                                Text(liveNote, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(start = 12.dp))
+                            }
+                        }
+                        val codecName = when (settings.videoCodec) { Protocol.VIDEO_HEVC -> "HEVC"; Protocol.VIDEO_AV1 -> "AV1"; else -> "H.264" }
+                        Group(null, width) {
+                            NavRow(SettingsIcon.VIDEO, PAGE_VIDEO, "${settings.maxHeight}p · ${settings.fps} FPS · ${settings.bitrateMbps} Mbps · $codecName") { page = PAGE_VIDEO }
+                            NavRow(SettingsIcon.AUDIO, PAGE_AUDIO, if (settings.sound) "On · ${settings.streamVolumePercent}% · ${if (settings.stabilizedAudio) "Stabilized" else "Minimal"}" else "Off") { page = PAGE_AUDIO }
+                            NavRow(SettingsIcon.DISPLAY, PAGE_DISPLAY, "Touch mouse: ${if (settings.trackpadStyle) "Trackpad" else "Mouse"} · ${if (settings.confirmWithB) "B" else "A"} confirms") { page = PAGE_DISPLAY }
+                            NavRow(SettingsIcon.LAYOUT, "Controller layout", "Move, resize, hide and map the on-screen controls", onClick = onEditLayout)
+                        }
+                        Group(null, width) {
+                            NavRow(SettingsIcon.APPEARANCE, PAGE_APPEARANCE, "${OmniDeckAccent.name} · intro ${if (settings.introAnimation) "on" else "off"}") { page = PAGE_APPEARANCE }
+                            NavRow(SettingsIcon.ACCOUNT, PAGE_ACCOUNT, accountSummary()) { page = PAGE_ACCOUNT }
+                            NavRow(SettingsIcon.APP, PAGE_APP, "Updates, saved PCs and connection · $versionLabel") { page = PAGE_APP }
+                        }
+                    }
+                }
                 Spacer(Modifier.height(8.dp))
             }
         }
@@ -165,14 +207,30 @@ private fun AudioSection(settings: AppSettings, modifier: Modifier) {
         Segmented("Audio buffer", listOf("Minimal", "Stabilized"), if (settings.stabilizedAudio) 1 else 0) { settings.stabilizedAudio = it == 1 }
         Caption("Minimal has the least delay. Stabilized keeps a little more sound buffered to stop crackling on weak Wi-Fi.")
         SliderRow("Stream volume", settings.streamVolumePercent, 0, 150, { "$it%" }) { settings.streamVolumePercent = it }
+        val context = androidx.compose.ui.platform.LocalContext.current
+        SwitchRow("Menu sounds", "A soft tick as the controller wheel turns and a click when you pick something", settings.menuSounds) {
+            settings.menuSounds = it
+            UiSounds.refresh(context)
+            if (it) UiSounds.play(context, UiSounds.Cue.SELECT)
+        }
     }
 }
 
 @Composable
-private fun DisplaySection(settings: AppSettings, onEditLayout: () -> Unit, modifier: Modifier) {
+private fun DisplaySection(settings: AppSettings, modifier: Modifier) {
     Section("Display & controls", modifier) {
         SliderRow("Displayed game area", settings.displayScalePercent, 50, 100, { "$it%" }) { settings.displayScalePercent = it }
         SwitchRow("Fill the phone screen", "Stretch the video to the display edges", settings.stretchToFill) { settings.stretchToFill = it }
+        SwitchRow(
+            "Confirm with B",
+            "In OmniDeck's menus on the PC, B selects and A goes back, like on a Nintendo console. The PC switches to match when you connect. Games always get the real buttons.",
+            settings.confirmWithB,
+        ) { settings.confirmWithB = it }
+        Segmented("Touch mouse (the Mouse button)", listOf("Mouse", "Trackpad"), if (settings.trackpadStyle) 1 else 0) { settings.trackpadStyle = it == 1 }
+        Caption(
+            "Mouse: tap to click, double-tap to right-click, touch and hold to drag. " +
+                "Trackpad: like a laptop. Tap to click, double-tap to double-click, tap then drag to drag, two-finger tap to right-click.",
+        )
         SwitchRow("Lock joystick in place", "Keep the left stick in one position", settings.stickLocked) { settings.stickLocked = it }
         SliderRow("Camera left / right", settings.cameraSensitivityPercent, AppSettings.MIN_CAMERA_SENSITIVITY, AppSettings.MAX_CAMERA_SENSITIVITY, { "$it%" }) {
             settings.cameraSensitivityPercent = it
@@ -189,8 +247,35 @@ private fun DisplaySection(settings: AppSettings, onEditLayout: () -> Unit, modi
         SwitchRow("Keep the toolbar on screen", "Show it even when the phone keyboard is closed. The pin on the toolbar does the same.", settings.keyBarPinned) {
             settings.keyBarPinned = it
         }
-        androidx.compose.material3.Button(onClick = onEditLayout, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-            Text("Edit controller layout")
+    }
+}
+
+@Composable
+private fun AppearanceSection(settings: AppSettings, modifier: Modifier) {
+    Section("Appearance", modifier) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("Accent colour", style = MaterialTheme.typography.bodyLarge)
+            Text(OmniDeckAccent.name, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            OmniDeckAccent.choices.forEach { (name, color) ->
+                val selected = name == OmniDeckAccent.name
+                Box(
+                    Modifier.size(40.dp)
+                        .clip(androidx.compose.foundation.shape.CircleShape)
+                        .border(if (selected) 2.dp else 0.dp, if (selected) MaterialTheme.colorScheme.onBackground else Color.Transparent, androidx.compose.foundation.shape.CircleShape)
+                        .clickable { settings.themeColor = name; OmniDeckAccent.select(name) }
+                        .semantics { contentDescription = "$name accent" + if (selected) ", selected" else "" },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(Modifier.size(if (selected) 30.dp else 34.dp).clip(androidx.compose.foundation.shape.CircleShape).background(color))
+                }
+            }
+        }
+        Caption("The same colours as the PC app. Pick the one you use there to match.")
+        Divider()
+        SwitchRow("Intro animation", "Play the logo animation, with its sound, when the app opens. Tap it to skip.", settings.introAnimation) {
+            settings.introAnimation = it
         }
     }
 }
@@ -204,6 +289,11 @@ private fun AppSection(settings: AppSettings, versionLabel: String, onCheckUpdat
         OutlinedButton(onClick = onCheckUpdates, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
             Text("Check for updates · $versionLabel")
         }
+        SwitchRow(
+            "One connection for video and sound",
+            "Needed to stream through routers and over the internet. Turn off only if the stream stops working, then tell us.",
+            settings.singleSocket,
+        ) { settings.singleSocket = it }
         Divider()
         Text("Saved PCs", style = MaterialTheme.typography.titleSmall)
         if (hosts.isEmpty()) {
@@ -212,7 +302,11 @@ private fun AppSection(settings: AppSettings, versionLabel: String, onCheckUpdat
             Caption("The phone remembers each PC's security key and warns you if it changes.")
             hosts.forEach { address ->
                 Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(address, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                    // Keys are kept under the PC's ID when it has one ("id:482913075"), else its address.
+                    val shown = address.removePrefix("id:").toIntOrNull()?.takeIf { address.startsWith("id:") }
+                        ?.let { id -> settings.savedPcs().firstOrNull { it.id == id }?.let { "${it.name} · ${it.label}" } ?: "PC ${com.remotegamestreamer.client.net.AccessKey.format(id)}" }
+                        ?: address
+                    Text(shown, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
                     TextButton(onClick = { forgetting = address }) { Text("Forget", color = MaterialTheme.colorScheme.error) }
                 }
             }
@@ -246,61 +340,178 @@ private fun BackArrowButton(onBack: () -> Unit) {
     }
 }
 
+private const val PAGE_VIDEO = "Video & stream speed"
+private const val PAGE_AUDIO = "Audio"
+private const val PAGE_DISPLAY = "Display & controls"
+private const val PAGE_APPEARANCE = "Appearance"
+private const val PAGE_APP = "App & connection"
+private const val PAGE_ACCOUNT = "Account & stats"
+
 @Composable
-private fun Section(title: String, modifier: Modifier, content: @Composable ColumnScope.() -> Unit) {
+private fun accountSummary(): String {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val user = remember { com.remotegamestreamer.client.cloud.CloudAccount(context).user }
+    return when {
+        user != null -> "${user.email} · play stats"
+        else -> "Sign in with Google · export and import stats"
+    }
+}
+
+/** On a page: the page's settings as one rounded group (the page title is in the top bar). */
+@Composable
+private fun Section(title: String, modifier: Modifier, content: @Composable ColumnScope.() -> Unit) = Group(null, modifier, content)
+
+/** A rounded group of rows, like a phone's Settings app, with an optional small heading above it. */
+@Composable
+internal fun Group(title: String?, modifier: Modifier, content: @Composable ColumnScope.() -> Unit) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary,
-            fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 4.dp))
+        if (title != null) {
+            Text(title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 16.dp))
+        }
         Card(
             Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            shape = MaterialTheme.shapes.medium,
+            shape = RoundedCornerShape(22.dp),
         ) {
-            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
+        }
+    }
+}
+
+private enum class SettingsIcon(val tint: Color) {
+    VIDEO(Color(0xFF3456C8)), AUDIO(Color(0xFFB0476B)), DISPLAY(Color(0xFF2E8B6A)), LAYOUT(Color(0xFF6A3FA0)),
+    APPEARANCE(Color(0xFFC07A2C)), APP(Color(0xFF1F6F8B)), ACCOUNT(Color(0xFF0E8FA0)),
+}
+
+/** A row that opens a page: coloured icon tile, title, what it's set to now, and a chevron. */
+@Composable
+private fun NavRow(icon: SettingsIcon, title: String, summary: String, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 68.dp).clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick).padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)).background(icon.tint), contentAlignment = Alignment.Center) {
+            SettingsGlyph(icon)
+        }
+        Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text(summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        }
+        Chevron()
+    }
+}
+
+@Composable
+private fun Chevron() {
+    val color = MaterialTheme.colorScheme.onSurfaceVariant
+    Canvas(Modifier.size(14.dp)) {
+        val sw = 2.dp.toPx()
+        drawLine(color, Offset(size.width * .35f, size.height * .15f), Offset(size.width * .7f, size.height * .5f), sw, StrokeCap.Round)
+        drawLine(color, Offset(size.width * .7f, size.height * .5f), Offset(size.width * .35f, size.height * .85f), sw, StrokeCap.Round)
+    }
+}
+
+/** Simple white icons drawn in code (the app has no icon library). */
+@Composable
+private fun SettingsGlyph(icon: SettingsIcon) {
+    Canvas(Modifier.size(22.dp)) {
+        val w = size.width
+        val sw = 2.dp.toPx()
+        val white = Color.White
+        val st = androidx.compose.ui.graphics.drawscope.Stroke(sw, cap = StrokeCap.Round)
+        when (icon) {
+            SettingsIcon.VIDEO -> {
+                drawRoundRect(white, Offset(w * .05f, w * .2f), androidx.compose.ui.geometry.Size(w * .62f, w * .6f), androidx.compose.ui.geometry.CornerRadius(w * .1f), style = st)
+                val p = androidx.compose.ui.graphics.Path().apply { moveTo(w * .72f, w * .5f); lineTo(w * .95f, w * .3f); lineTo(w * .95f, w * .7f); close() }
+                drawPath(p, white)
+            }
+            SettingsIcon.AUDIO -> {
+                val p = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(w * .08f, w * .38f); lineTo(w * .28f, w * .38f); lineTo(w * .5f, w * .18f); lineTo(w * .5f, w * .82f); lineTo(w * .28f, w * .62f); lineTo(w * .08f, w * .62f); close()
+                }
+                drawPath(p, white)
+                drawArc(white, -45f, 90f, false, Offset(w * .45f, w * .3f), androidx.compose.ui.geometry.Size(w * .3f, w * .4f), style = st)
+                drawArc(white, -50f, 100f, false, Offset(w * .45f, w * .15f), androidx.compose.ui.geometry.Size(w * .5f, w * .7f), style = st)
+            }
+            SettingsIcon.DISPLAY -> {
+                drawRoundRect(white, Offset(w * .05f, w * .3f), androidx.compose.ui.geometry.Size(w * .9f, w * .45f), androidx.compose.ui.geometry.CornerRadius(w * .22f), style = st)
+                drawLine(white, Offset(w * .25f, w * .52f), Offset(w * .41f, w * .52f), sw, StrokeCap.Round)
+                drawLine(white, Offset(w * .33f, w * .44f), Offset(w * .33f, w * .6f), sw, StrokeCap.Round)
+                drawCircle(white, w * .05f, Offset(w * .68f, w * .47f))
+                drawCircle(white, w * .05f, Offset(w * .78f, w * .57f))
+            }
+            SettingsIcon.LAYOUT -> {
+                val g = w * .1f
+                val c = (w - g) / 2
+                for ((x, y) in listOf(0f to 0f, c + g to 0f, 0f to c + g, c + g to c + g)) {
+                    drawRoundRect(white, Offset(x, y), androidx.compose.ui.geometry.Size(c, c), androidx.compose.ui.geometry.CornerRadius(w * .08f), style = st)
+                }
+            }
+            SettingsIcon.APPEARANCE -> {
+                drawCircle(white, w * .42f, Offset(w / 2, w / 2), style = st)
+                for ((x, y) in listOf(.35f to .32f, .62f to .3f, .3f to .58f)) drawCircle(white, w * .07f, Offset(w * x, w * y))
+                drawCircle(white, w * .1f, Offset(w * .62f, w * .64f), style = st)
+            }
+            SettingsIcon.ACCOUNT -> {
+                drawCircle(white, w * .18f, Offset(w * .5f, w * .32f), style = st)
+                drawArc(white, 200f, 140f, false, Offset(w * .16f, w * .58f), androidx.compose.ui.geometry.Size(w * .68f, w * .6f), style = st)
+            }
+            SettingsIcon.APP -> {
+                drawCircle(white, w * .42f, Offset(w / 2, w / 2), style = st)
+                drawLine(white, Offset(w / 2, w * .45f), Offset(w / 2, w * .72f), sw, StrokeCap.Round)
+                drawCircle(white, w * .06f, Offset(w / 2, w * .3f))
+            }
         }
     }
 }
 
 @Composable
-private fun Caption(text: String) =
+internal fun Caption(text: String) =
     Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
 @Composable
 private fun Divider() = HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
+/** A short list of choices: a row with the current one, opening a sheet of options from the bottom. */
+@Composable
+private fun Segmented(label: String, options: List<String>, selected: Int, onSelect: (Int) -> Unit) = ChoiceRow(label, options, selected, onSelect)
+
+/** A longer list of choices: the same row and sheet. */
+@Composable
+private fun Dropdown(label: String, options: List<String>, selected: Int, onSelect: (Int) -> Unit) = ChoiceRow(label, options, selected, onSelect)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Segmented(label: String, options: List<String>, selected: Int, onSelect: (Int) -> Unit) {
-    var current by remember { mutableIntStateOf(selected) }
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(label, style = MaterialTheme.typography.bodyLarge)
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-            options.forEachIndexed { index, option ->
-                SegmentedButton(
-                    selected = index == current,
-                    onClick = { current = index; onSelect(index) },
-                    shape = SegmentedButtonDefaults.itemShape(index, options.size),
-                    icon = {},
-                ) { Text(option, maxLines = 1) }
-            }
-        }
-    }
-}
-
-@Composable
-private fun Dropdown(label: String, options: List<String>, selected: Int, onSelect: (Int) -> Unit) {
-    var expanded by remember { mutableStateOf(false) }
+private fun ChoiceRow(label: String, options: List<String>, selected: Int, onSelect: (Int) -> Unit) {
     var current by remember { mutableIntStateOf(selected.coerceIn(options.indices)) }
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(label, style = MaterialTheme.typography.bodyLarge)
-        Box {
-            OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                Text(options[current], modifier = Modifier.weight(1f), maxLines = 1)
-                Text("▾")
-            }
-            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+    var open by remember { mutableStateOf(false) }
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(RoundedCornerShape(12.dp)).clickable { open = true }.padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(label, style = MaterialTheme.typography.bodyLarge)
+            Text(options[current], style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary, maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        }
+        Chevron()
+    }
+    if (open) {
+        ModalBottomSheet(onDismissRequest = { open = false }, containerColor = MaterialTheme.colorScheme.surface) {
+            Column(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = 24.dp)) {
+                Text(label, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 16.dp, bottom = 8.dp))
                 options.forEachIndexed { index, option ->
-                    DropdownMenuItem(text = { Text(option) }, onClick = { current = index; expanded = false; onSelect(index) })
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(RoundedCornerShape(14.dp))
+                            .clickable { current = index; open = false; onSelect(index) }.padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = index == current, onClick = { current = index; open = false; onSelect(index) })
+                        Text(option, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(start = 8.dp),
+                            fontWeight = if (index == current) FontWeight.SemiBold else FontWeight.Normal)
+                    }
                 }
             }
         }

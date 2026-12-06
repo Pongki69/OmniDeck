@@ -2,8 +2,8 @@ package com.remotegamestreamer.client
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -52,83 +52,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.material3.ExperimentalMaterial3Api
-
-@Composable
-fun ConnectionScreen(
-    initialAddress: String,
-    onConnect: (String, String) -> Unit,
-    onSettings: () -> Unit,
-) {
-    var address by remember { mutableStateOf(initialAddress) }
-    var pin by remember { mutableStateOf("") }
-
-    Box(
-        modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth().widthIn(max = 560.dp).verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 28.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Image(
-                painter = painterResource(R.drawable.omnideck_logo),
-                contentDescription = "OmniDeck logo",
-                modifier = Modifier.size(96.dp),
-            )
-            Spacer(Modifier.height(14.dp))
-            Text("OmniDeck", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
-            Text(
-                "Stream your PC games to your phone",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp, bottom = 24.dp),
-            )
-
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                shape = MaterialTheme.shapes.large,
-            ) {
-                Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("Connect to your PC", style = MaterialTheme.typography.titleLarge)
-                        Text("Use the address and one-time PIN shown on the host.",
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    OutlinedTextField(
-                        value = address,
-                        onValueChange = { address = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("PC address") },
-                        placeholder = { Text("192.168.0.200") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                    )
-                    OutlinedTextField(
-                        value = pin,
-                        onValueChange = { pin = it.filter(Char::isDigit).take(6) },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("6-digit PIN") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                    )
-                    Button(
-                        onClick = { onConnect(address.trim(), pin) },
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                        enabled = address.isNotBlank() && pin.length == 6,
-                    ) { Text("Connect to PC") }
-                }
-            }
-            TextButton(onClick = onSettings, modifier = Modifier.padding(top = 8.dp).heightIn(min = 44.dp)) {
-                Text("Settings")
-            }
-        }
-    }
-}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -153,22 +81,27 @@ fun EditorTabBar(
                 animationSpec = tween(180),
                 label = "${title}TabText",
             )
+            // Icon tabs with an underline, like the connect screen's Recent / Favorites / Nearby.
             Surface(
                 onClick = { onSelect(title) },
-                modifier = Modifier.weight(1f).height(52.dp).graphicsLayer { scaleX = scale; scaleY = scale },
+                modifier = Modifier.weight(1f).height(58.dp).graphicsLayer { scaleX = scale; scaleY = scale },
                 shape = RoundedCornerShape(12.dp),
-                color = selectedContainer,
-                border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = .42f)) else null,
+                color = Color.Transparent,
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                     EditorTabIcon(title, selected)
-                    Spacer(Modifier.height(2.dp))
+                    Spacer(Modifier.height(3.dp))
                     Text(
                         if (title == "Mapping") "Map" else title,
                         maxLines = 1,
-                        fontSize = 10.sp,
+                        fontSize = 11.sp,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                         color = selectedTextColor,
+                    )
+                    Spacer(Modifier.height(5.dp))
+                    Box(
+                        Modifier.size(width = 28.dp, height = 3.dp).clip(RoundedCornerShape(2.dp))
+                            .background(if (selected) MaterialTheme.colorScheme.primary else selectedContainer.copy(alpha = 0f)),
                     )
                 }
             }

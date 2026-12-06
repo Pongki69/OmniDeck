@@ -56,6 +56,13 @@ public partial class MainWindow
         EventManager.RegisterClassHandler(typeof(Window), PreviewMouseDownEvent, new MouseButtonEventHandler(OnAnyMouseDown), true);
         EventManager.RegisterClassHandler(typeof(Window), PreviewKeyDownEvent, new KeyEventHandler(OnAnyKeyDown), true);
 
+        // Menu sounds for the mouse and keyboard too, so the whole app sounds like one console UI: a tick when
+        // the pointer lands on something you can press (tabs, buttons, game tiles), a click when you press it.
+        EventManager.RegisterClassHandler(typeof(ButtonBase), MouseEnterEvent, new MouseEventHandler(OnHoverSound), true);
+        EventManager.RegisterClassHandler(typeof(ListBoxItem), MouseEnterEvent, new MouseEventHandler(OnHoverSound), true);
+        EventManager.RegisterClassHandler(typeof(Window), ButtonBase.ClickEvent, new RoutedEventHandler(OnClickSound), true);
+        EventManager.RegisterClassHandler(typeof(ListBoxItem), PreviewMouseLeftButtonDownEvent, new MouseButtonEventHandler((_, _) => { if (!_controllerActive) NavSounds.Play(NavSounds.Cue.Select); }), true);
+
         _navigator.Navigate += c => Dispatcher.BeginInvoke(() => OnNavCommand(c));
         _navigator.Analog += QueueAnalog;
         _navigator.PadChanged += p => Dispatcher.BeginInvoke(() => OnPadChanged(p));
@@ -109,12 +116,121 @@ public partial class MainWindow
         if (e.Key == Key.Escape && _controllerActive && Mode == ControllerUiMode.Auto && !OverlayLayer.IsVisible) SetControllerActive(false);
     }
 
+    private WeakReference<object>? _lastHover;
+    private long _lastHoverTick;
+
+    /// <summary>The pointer landed on something pressable: a very quiet tap, at most one per element and every 90 ms.</summary>
+    private void OnHoverSound(object sender, MouseEventArgs e)
+    {
+        if (_controllerActive || sender is not UIElement { IsEnabled: true, IsVisible: true } || e.LeftButton == MouseButtonState.Pressed) return;
+        if (Window.GetWindow((DependencyObject)sender) is not { IsActive: true }) return;
+        if (_lastHover?.TryGetTarget(out var last) == true && ReferenceEquals(last, sender)) return;
+        long now = Environment.TickCount64;
+        if (now - _lastHoverTick < 90) return;
+        _lastHover = new WeakReference<object>(sender);
+        _lastHoverTick = now;
+        NavSounds.Play(NavSounds.Cue.Hover);
+    }
+
+    /// <summary>A mouse or keyboard press. Controller presses already made their own sound in <see cref="Accept"/>.</summary>
+    private void OnClickSound(object sender, RoutedEventArgs e)
+    {
+        if (!_controllerActive) NavSounds.Play(NavSounds.Cue.Select);
+    }
+
     private void OnAnyFocusChanged(object sender, KeyboardFocusChangedEventArgs e)
     {
+        // Tab and the arrow keys moving through the app tick like the d-pad does.
+        if (!_controllerActive && e.NewFocus is Control && e.OldFocus != null && InputManager.Current.MostRecentInputDevice is KeyboardDevice
+            && Keyboard.IsKeyDown(Key.Tab) | Keyboard.IsKeyDown(Key.Up) | Keyboard.IsKeyDown(Key.Down) | Keyboard.IsKeyDown(Key.Left) | Keyboard.IsKeyDown(Key.Right))
+        {
+            var way = Keyboard.IsKeyDown(Key.Up) ? NavSounds.Way.Up : Keyboard.IsKeyDown(Key.Down) ? NavSounds.Way.Down
+                : Keyboard.IsKeyDown(Key.Left) ? NavSounds.Way.Left : Keyboard.IsKeyDown(Key.Right) ? NavSounds.Way.Right
+                : Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) ? NavSounds.Way.Left : NavSounds.Way.Right; // Tab goes forward, Shift+Tab back
+            NavSounds.Play(NavSounds.Cue.Move, way);
+        }
         _navigator.StickNavigates = !IsCropperPoster(e.NewFocus);
         if (sender is GameEditorWindow editor) editor.ShowControllerHints(_controllerActive);
         if (sender == this) UpdatePrompts();
         if (_controllerActive) ShowHalo(e.NewFocus);
+        Watch(e.NewFocus);
+    }
+
+    // ---------------- Keeping the selection ----------------
+    // When the focused control disappears (a page rebuilds, a section collapses, a list refreshes), WPF leaves
+    // focus nowhere and the ring vanishes; the next press would start again from the top. Instead the selection
+    // moves straight to whatever control now sits closest to where it was.
+
+    private WeakReference<FrameworkElement>? _watched;
+    private Point? _lastFocusPoint;          // centre of the focused control, in its window's coordinates
+    private WeakReference<Window>? _lastFocusWindow;
+
+    private void Watch(IInputElement? element)
+    {
+        if (_watched != null && _watched.TryGetTarget(out var old))
+        {
+            old.IsVisibleChanged -= OnFocusedVisibilityChanged;
+            old.Unloaded -= OnFocusedUnloaded;
+        }
+        _watched = null;
+        if (element is not FrameworkElement fe || fe is Window) return;
+        Remember(fe);
+        fe.IsVisibleChanged += OnFocusedVisibilityChanged;
+        fe.Unloaded += OnFocusedUnloaded;
+        _watched = new WeakReference<FrameworkElement>(fe);
+    }
+
+    private void Remember(FrameworkElement fe)
+    {
+        if (Window.GetWindow(fe) is not { } w) return;
+        var b = SpatialFocus.Bounds(fe, w);
+        if (b.IsEmpty) return;
+        _lastFocusPoint = new Point(b.X + b.Width / 2, b.Y + b.Height / 2);
+        _lastFocusWindow = new WeakReference<Window>(w);
+    }
+
+    private void OnFocusedVisibilityChanged(object sender, DependencyPropertyChangedEventArgs e)
+    {
+        if (e.NewValue is not false) return;
+        if (sender is FrameworkElement fe) Remember(fe); // still on the page, so its place is known exactly
+        LostSelection();
+    }
+
+    private void OnFocusedUnloaded(object sender, RoutedEventArgs e) => LostSelection();
+
+    private void LostSelection()
+    {
+        if (!_controllerActive) return;
+        // After the page has finished changing, and after anything that restores focus on purpose (closing an overlay).
+        Dispatcher.BeginInvoke(RecoverSelection, DispatcherPriority.ContextIdle);
+    }
+
+    private void RecoverSelection()
+    {
+        if (!_controllerActive || ActiveWindow() is not { } active) return;
+        var scope = ScopeFor(active);
+        if (Keyboard.FocusedElement is FrameworkElement f and not Window && f.IsVisible && (f == scope || scope.IsAncestorOf(f)))
+        {
+            ShowHalo(f); // focus is fine; make sure the ring is on it
+            return;
+        }
+        if (!FocusNearest(active, scope)) FocusDefault(active, scope);
+    }
+
+    /// <summary>Focuses the control in <paramref name="scope"/> closest to where the selection last was.</summary>
+    private bool FocusNearest(Window active, FrameworkElement scope)
+    {
+        if (_lastFocusPoint is not Point p || _lastFocusWindow == null || !_lastFocusWindow.TryGetTarget(out var w) || w != active) return false;
+        FrameworkElement? best = null;
+        double bestDistance = double.MaxValue;
+        foreach (var c in SpatialFocus.Candidates(scope))
+        {
+            var b = SpatialFocus.Bounds(c, active);
+            if (b.IsEmpty) continue;
+            double dx = b.X + b.Width / 2 - p.X, dy = b.Y + b.Height / 2 - p.Y, d = dx * dx + dy * dy;
+            if (d < bestDistance) { best = c; bestDistance = d; }
+        }
+        return best != null && SpatialFocus.Focus(best);
     }
 
     private static void ShowHalo(IInputElement? element) =>
@@ -130,9 +246,15 @@ public partial class MainWindow
 
     private void OnNavCommand(NavCommand command)
     {
+        if (_intro != null)
+        {
+            _intro.Skip(); // any button skips the intro
+            return;
+        }
         if (Mode == ControllerUiMode.Off || ActiveWindow() is not { } active) return;
         SetControllerActive(true);
         var focused = Keyboard.FocusedElement as FrameworkElement;
+        if (focused is not null and not Window && focused.IsVisible) Remember(focused); // where it is now, after any scrolling
 
         if (active == this && _keyboard != null)
         {
@@ -149,8 +271,8 @@ public partial class MainWindow
         {
             switch (command)
             {
-                case NavCommand.Up: RaiseKey(focused, Key.Up); NavSounds.Play(NavSounds.Cue.Move); break;
-                case NavCommand.Down: RaiseKey(focused, Key.Down); NavSounds.Play(NavSounds.Cue.Move); break;
+                case NavCommand.Up: RaiseKey(focused, Key.Up); NavSounds.Play(NavSounds.Cue.Adjust, NavSounds.Way.Up); break;
+                case NavCommand.Down: RaiseKey(focused, Key.Down); NavSounds.Play(NavSounds.Cue.Adjust, NavSounds.Way.Down); break;
                 case NavCommand.Accept: Press(focused); NavSounds.Play(NavSounds.Cue.Select); break;
                 case NavCommand.Back:
                     open.IsDropDownOpen = false;
@@ -166,7 +288,8 @@ public partial class MainWindow
         bool focusInScope = focused != null && (scope == focused || scope.IsAncestorOf(focused));
         if (!focusInScope && command is NavCommand.Up or NavCommand.Down or NavCommand.Left or NavCommand.Right or NavCommand.Accept)
         {
-            FocusDefault(active, scope); // the first press lands focus somewhere sensible
+            // The first press lands focus somewhere sensible: back near where it was, or the first control.
+            if (scope != active || !FocusNearest(active, scope)) FocusDefault(active, scope);
             NavSounds.Play(NavSounds.Cue.Move);
             UpdatePrompts();
             return;
@@ -213,17 +336,17 @@ public partial class MainWindow
                 break;
             case NavCommand.PreviousSection when active == this && !OverlayLayer.IsVisible && !QuickLayer.IsVisible:
                 CyclePage(-1);
-                NavSounds.Play(NavSounds.Cue.Move);
+                NavSounds.Play(NavSounds.Cue.Page);
                 break;
             case NavCommand.NextSection when active == this && !OverlayLayer.IsVisible && !QuickLayer.IsVisible:
                 CyclePage(1);
-                NavSounds.Play(NavSounds.Cue.Move);
+                NavSounds.Play(NavSounds.Cue.Page);
                 break;
             case NavCommand.View when active == this && !OverlayLayer.IsVisible && !QuickLayer.IsVisible:
                 if (LibraryHost.IsVisible) _library.CycleFilter(1);
                 else if (StatsHost.IsVisible) _stats.CyclePeriod(1);
                 else if (StreamScroll.IsVisible) CycleLogFilter();
-                NavSounds.Play(NavSounds.Cue.Move);
+                NavSounds.Play(NavSounds.Cue.Adjust, NavSounds.Way.Right);
                 break;
             case NavCommand.Menu when active == this && !OverlayLayer.IsVisible && !QuickLayer.IsVisible && LibraryHost.IsVisible && _library.Selected is { } selected:
                 _library.ShowDetail(selected); // Start on a game: its page, with every action for it
@@ -239,12 +362,17 @@ public partial class MainWindow
     private void MoveFocus(FrameworkElement scope, FrameworkElement? focused, NavDirection direction)
     {
         // Left/Right on a drop-down, slider or number box changes its value instead of leaving it.
+        var way = direction switch
+        {
+            NavDirection.Up => NavSounds.Way.Up, NavDirection.Down => NavSounds.Way.Down,
+            NavDirection.Left => NavSounds.Way.Left, _ => NavSounds.Way.Right,
+        };
         if (direction is NavDirection.Left or NavDirection.Right && SpatialFocus.StepValue(focused, direction == NavDirection.Right ? 1 : -1))
         {
-            NavSounds.Play(NavSounds.Cue.Move);
+            NavSounds.Play(NavSounds.Cue.Adjust, way); // a value turning, not focus moving
             return;
         }
-        NavSounds.Play(SpatialFocus.Move(scope, focused, direction) ? NavSounds.Cue.Move : NavSounds.Cue.Edge);
+        NavSounds.Play(SpatialFocus.Move(scope, focused, direction) ? NavSounds.Cue.Move : NavSounds.Cue.Edge, way);
     }
 
     /// <summary>Where focus may go: a modal, the open drawer or popover, or the active window.</summary>
@@ -599,22 +727,26 @@ public partial class MainWindow
         return prompts;
     }
 
+    // The confirm and back buttons: A and B, or swapped (Settings > Controller > Confirm with B).
+    private static string Ok => ConfirmButtons.AcceptGlyph;
+    private static string No => ConfirmButtons.CancelGlyph;
+
     private List<(string Button, string Label)> PadPrompts(FrameworkElement? focused)
     {
         var prompts = new List<(string Button, string Label)>();
         if (OverlayLayer.IsVisible)
         {
-            if (_keyboard != null) prompts.AddRange(new[] { ("A", "Type"), ("X", "Delete"), ("Y", "Space"), ("Menu", "Done"), ("B", "Close") });
-            else prompts.AddRange(new[] { ("A", AcceptLabel(focused)), ("B", "Cancel") });
+            if (_keyboard != null) prompts.AddRange(new[] { (Ok, "Type"), ("X", "Delete"), ("Y", "Space"), ("Menu", "Done"), (No, "Close") });
+            else prompts.AddRange(new[] { (Ok, AcceptLabel(focused)), (No, "Cancel") });
         }
         else if (QuickLayer.IsVisible)
         {
-            prompts.AddRange(new[] { ("A", AcceptLabel(focused)), ("B", "Close"), ("Y", "Close") });
+            prompts.AddRange(new[] { (Ok, AcceptLabel(focused)), (No, "Close"), ("Y", "Close") });
         }
         else
         {
-            prompts.Add(("A", AcceptLabel(focused)));
-            prompts.Add(("B", BackLabel(focused)));
+            prompts.Add((Ok, AcceptLabel(focused)));
+            prompts.Add((No, BackLabel(focused)));
             if (LibraryHost.IsVisible && _library.ModalScope != null && _library.Selected is { } game)
             {
                 prompts.Add(("X", "Edit art"));

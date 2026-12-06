@@ -117,8 +117,9 @@ public sealed class DesktopAgent
                     StopCapture("OmniDeck asked");
                     break;
                 case HelperMessage.Input when message.Events is { Length: > 0 and <= MaxEventsPerMessage } events && events.All(e => e.IsValid):
-                    // Typing goes only to the secure desktop, never to the user's normal desktop.
-                    if (HelperMessage.IsSecure(_desktop)) _input.TryAdd(events);
+                    // To the secure desktop, or to a window running as administrator on the normal desktop
+                    // (checked again just before sending). Never to the user's ordinary windows.
+                    _input.TryAdd(events);
                     break;
             }
         }
@@ -146,12 +147,14 @@ public sealed class DesktopAgent
         IntPtr attached = IntPtr.Zero;
         foreach (var events in _input.GetConsumingEnumerable())
         {
-            if (!HelperMessage.IsSecure(_desktop)) continue;
+            bool secure = HelperMessage.IsSecure(_desktop);
             // The input desktop changes under us (UAC prompt, then lock screen...), so follow it each time.
             IntPtr desk = Native.AttachToInputDesktop();
             if (desk == IntPtr.Zero) continue;
             if (attached != IntPtr.Zero) Native.CloseDesktop(attached);
             attached = desk;
+            // On the normal desktop, only for a window running as administrator: OmniDeck can reach the rest itself.
+            if (!secure && Native.TargetIntegrity() < Native.HighIntegrity) continue;
             InputInjector.Send(events);
         }
     }

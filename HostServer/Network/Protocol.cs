@@ -23,11 +23,18 @@ public static class Protocol
     public const byte TypeKeyRequest = 0x07;
     public const byte TypeKeyReply = 0x08;
     public const byte TypeSecureHello = 0x09;
+    public const byte TypeLookup = 0x0A;
+    public const byte TypeLookupReply = 0x0B;
     public const byte TypePing = 0x0C;
     public const byte TypePong = 0x0D;
+    public const byte TypePrefs = 0x0E;      // phone -> PC: shared preferences, sent once after connecting
+    public const byte TypePrefsReply = 0x0F; // PC -> phone: the preferences both should now use
     public const byte TypeVideo = 0x10;
     public const byte TypeAudio = 0x11;
     public const byte TypeSealed = 0x20;
+    /// <summary>Sealed video and audio in single-socket mode, so the phone can tell them apart on one socket. Part of the authenticated header.</summary>
+    public const byte TypeSealedVideo = 0x21;
+    public const byte TypeSealedAudio = 0x22;
 
     public const int HeaderSize = 4;
     public const int HelloSize = 20;   // hdr | pin u32 | videoPort u16 | audioPort u16 (0 = no sound) | maxHeight u16 | fps u8 | bitrateMbps low u8 | codec u8 | profile u8 | bitrateMbps high u8 | features u8
@@ -39,8 +46,27 @@ public static class Protocol
     /// <summary>Hello features bit: the phone can send the extended keys and modifier flags below.</summary>
     public const byte FeatureExtendedKeys = 0x02;
 
+    /// <summary>Hello features bit: the phone states which button confirms (bit <see cref="FeatureConfirmWithB"/>). Older phones leave both clear.</summary>
+    public const byte FeatureConfirmChoice = 0x04;
+
+    /// <summary>Hello features bit, with <see cref="FeatureConfirmChoice"/>: B confirms and A goes back.</summary>
+    public const byte FeatureConfirmWithB = 0x08;
+
+    /// <summary>
+    /// Hello features bit: send video and audio back on the socket this hello came from (the PC's port 9050),
+    /// instead of to the phone's separate video and audio ports. Needed through routers; older phones leave it clear.
+    /// </summary>
+    public const byte FeatureSingleSocket = 0x10;
+
     /// <summary>Welcome flags bit: this PC types extended keys and modifier combos (only set for phones that asked).</summary>
     public const byte WelcomeExtendedKeys = 0x08;
+
+    /// <summary>Welcome flags bit: this PC states its confirm button (bit <see cref="WelcomeConfirmWithB"/>), so the phone's setting follows it.</summary>
+    public const byte WelcomeConfirmChoice = 0x10;
+    public const byte WelcomeConfirmWithB = 0x20;
+
+    /// <summary>Welcome flags bit: this PC took single-socket mode, so video and audio come from port 9050 as TypeSealedVideo / TypeSealedAudio.</summary>
+    public const byte WelcomeSingleSocket = 0x40;
 
     /// <summary>Welcome playback hint: 0 leave the phone's setting, 1 smooth, 2 lowest latency.</summary>
     public const byte PlaybackHintNone = 0;
@@ -54,9 +80,23 @@ public static class Protocol
     public const int KeyReplySize = 69;       // hdr | host public key
     public const int KeyRequestSize = 69;     // hdr | padding, as large as the reply so this can't amplify spoofed traffic
     public const int SecureHelloSize = 105;   // hdr | client public key | encrypted Hello | tag
+    public const int SecureHelloPasswordSize = SecureHelloSize + PcAccess.ProofSize; // hdr | client public key | encrypted (Hello | password key) | tag
+    public const int LookupSize = 40;         // hdr | id u32 (0 = any PC) | zero padding, as large as the reply
+    public const int LookupReplySize = 40;    // hdr | id u32 | flags u8 | name length u8 | name UTF-8 (up to 30 bytes) | padding
+    public const int MaxLookupName = 30;
+    /// <summary>Lookup reply flags bit: this PC has an access password, so the phone may connect without the PIN.</summary>
+    public const byte LookupHasPassword = 0x01;
+    /// <summary>The PIN a phone sends when it signs in with the password instead (no real PIN is this large).</summary>
+    public const uint PasswordPin = uint.MaxValue;
     public const int SealedHeaderSize = 12;   // hdr | counter u64
     public const int PingSize = 12;           // hdr | token u32 | id u32
     public const int PongSize = 8;            // hdr | id u32
+    public const int PrefsSize = 10;          // hdr | token u32 | theme u8 | flags u8
+    public const int PrefsReplySize = 6;      // hdr | theme u8 | reserved u8
+    /// <summary>Prefs flag: the phone's theme was changed on the phone since the last sync, so the PC adopts it.</summary>
+    public const byte PrefsThemeChanged = 0x01;
+    /// <summary>Prefs flags from newer phones: the performance overlay is on, and playback is smooth (valid with <see cref="PrefsHasOptions"/>).</summary>
+    public const byte PrefsOverlayOn = 0x02, PrefsHasOptions = 0x04, PrefsSmoothPlayback = 0x08;
 
     public const byte KeyNone = 0;
     public const byte KeyBackspace = 1;
@@ -92,6 +132,31 @@ public static class Protocol
 
     public enum WelcomeStatus : byte { Ok = 0, BadPin = 1, Busy = 2, Locked = 3 }
 
+    public static byte[] BuildLookup(uint id)
+    {
+        var d = new byte[LookupSize];
+        WriteHeader(d, TypeLookup);
+        BinaryPrimitives.WriteUInt32LittleEndian(d.AsSpan(4), id);
+        return d;
+    }
+
+    public static uint ReadLookup(ReadOnlySpan<byte> d) => BinaryPrimitives.ReadUInt32LittleEndian(d[4..]);
+
+    public static byte[] BuildLookupReply(uint id, string name, bool hasPassword)
+    {
+        var d = new byte[LookupReplySize];
+        WriteHeader(d, TypeLookupReply);
+        BinaryPrimitives.WriteUInt32LittleEndian(d.AsSpan(4), id);
+        d[8] = hasPassword ? LookupHasPassword : (byte)0;
+        // Whole characters only, so the phone never shows half of one.
+        var bytes = Encoding.UTF8.GetBytes(name);
+        int length = Math.Min(bytes.Length, MaxLookupName);
+        while (length > 0 && length < bytes.Length && (bytes[length] & 0xC0) == 0x80) length--;
+        d[9] = (byte)length;
+        bytes.AsSpan(0, length).CopyTo(d.AsSpan(10));
+        return d;
+    }
+
     public static bool HasHeader(ReadOnlySpan<byte> d) =>
         d.Length >= HeaderSize && d[0] == Magic0 && d[1] == Magic1 && d[3] == Version;
 
@@ -108,6 +173,10 @@ public static class Protocol
     {
         public bool AcceptsPlaybackHint => (Features & FeaturePlaybackHint) != 0;
         public bool SendsExtendedKeys => (Features & FeatureExtendedKeys) != 0;
+
+        /// <summary>The phone's confirm-button setting: true = B confirms, false = A; null from phones that don't say.</summary>
+        public bool WantsSingleSocket => (Features & FeatureSingleSocket) != 0;
+        public bool? ConfirmWithB => (Features & FeatureConfirmChoice) == 0 ? null : (Features & FeatureConfirmWithB) != 0;
     }
 
     public static Hello ReadHello(ReadOnlySpan<byte> d) => new(
@@ -129,7 +198,9 @@ public static class Protocol
         d[5] = (byte)p.Codec;
         d[6] = (byte)p.Fps;
         // Old phones test this byte for "== 1", so the hint bits are only ever set for phones that asked for them.
-        d[7] = (byte)((p.MouseEnabled ? 1 : 0) | (p.PlaybackHint & 0x03) << 1 | (p.ExtendedKeys ? WelcomeExtendedKeys : 0));
+        d[7] = (byte)((p.MouseEnabled ? 1 : 0) | (p.PlaybackHint & 0x03) << 1 | (p.ExtendedKeys ? WelcomeExtendedKeys : 0)
+            | (p.ConfirmWithB is bool withB ? WelcomeConfirmChoice | (withB ? WelcomeConfirmWithB : 0) : 0)
+            | (p.SingleSocket ? WelcomeSingleSocket : 0));
         BinaryPrimitives.WriteUInt32LittleEndian(d.AsSpan(8), token);
         BinaryPrimitives.WriteUInt16LittleEndian(d.AsSpan(12), (ushort)p.Width);
         BinaryPrimitives.WriteUInt16LittleEndian(d.AsSpan(14), (ushort)p.Height);
@@ -176,6 +247,39 @@ public static class Protocol
         return d;
     }
 
+    /// <summary>The phone's shared preferences: its theme colour (index into the shared list) and whether it changed there.</summary>
+    /// <param name="Overlay">The phone's performance overlay; null from phones that don't say.</param>
+    /// <param name="SmoothPlayback">The phone's playback setting; null from phones that don't say.</param>
+    public readonly record struct Prefs(uint Token, byte Theme, bool ThemeChanged, bool? Overlay = null, bool? SmoothPlayback = null);
+
+    public static byte[] BuildPrefs(uint token, byte theme, bool themeChanged, bool? overlay = null, bool? smoothPlayback = null)
+    {
+        var d = new byte[PrefsSize];
+        WriteHeader(d, TypePrefs);
+        BinaryPrimitives.WriteUInt32LittleEndian(d.AsSpan(4), token);
+        d[8] = theme;
+        int flags = themeChanged ? PrefsThemeChanged : 0;
+        if (overlay is bool on && smoothPlayback is bool smooth)
+            flags |= PrefsHasOptions | (on ? PrefsOverlayOn : 0) | (smooth ? PrefsSmoothPlayback : 0);
+        d[9] = (byte)flags;
+        return d;
+    }
+
+    public static Prefs ReadPrefs(ReadOnlySpan<byte> d)
+    {
+        bool options = (d[9] & PrefsHasOptions) != 0;
+        return new(BinaryPrimitives.ReadUInt32LittleEndian(d[4..]), d[8], (d[9] & PrefsThemeChanged) != 0,
+            options ? (d[9] & PrefsOverlayOn) != 0 : null, options ? (d[9] & PrefsSmoothPlayback) != 0 : null);
+    }
+
+    public static byte[] BuildPrefsReply(byte theme)
+    {
+        var d = new byte[PrefsReplySize];
+        WriteHeader(d, TypePrefsReply);
+        d[4] = theme;
+        return d;
+    }
+
     public static ControllerStatePacket ReadControllerState(ReadOnlySpan<byte> inputDatagram) =>
         MemoryMarshal.Read<ControllerStatePacket>(inputDatagram[12..]);
 }
@@ -185,4 +289,4 @@ public enum VideoCodec : byte { H264 = 0, Hevc = 1, Av1 = 2 }
 /// <summary>The streaming mode chosen on the phone. Changes the encoder buffer and keyframe spacing.</summary>
 public enum LatencyProfile : byte { Balanced = 0, UltraLow = 1, HighQuality = 2 }
 
-public sealed record StreamParameters(VideoCodec Codec, int Width, int Height, int Fps, int AudioSampleRate, bool MouseEnabled = false, int BitrateMbps = 30, int RequestedFps = 60, LatencyProfile Profile = LatencyProfile.Balanced, VideoCodec RequestedCodec = VideoCodec.H264, byte PlaybackHint = 0, int OutputIndex = -1, bool ExtendedKeys = false);
+public sealed record StreamParameters(VideoCodec Codec, int Width, int Height, int Fps, int AudioSampleRate, bool MouseEnabled = false, int BitrateMbps = 30, int RequestedFps = 60, LatencyProfile Profile = LatencyProfile.Balanced, VideoCodec RequestedCodec = VideoCodec.H264, byte PlaybackHint = 0, int OutputIndex = -1, bool ExtendedKeys = false, bool? ConfirmWithB = null, bool SingleSocket = false);

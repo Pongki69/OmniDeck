@@ -336,11 +336,11 @@
 
                         <!-- Empty, no-match and scanning states: a dashed "shelf" the size of the poster row, so the page keeps its shape -->
                         <Grid x:Name="EmptyState" MinHeight="300" Visibility="Collapsed">
-                            <Rectangle RadiusX="16" RadiusY="16" Stroke="{StaticResource RimStrong}" StrokeThickness="1.5" StrokeDashArray="6 5" Fill="#0878F0C8" />
+                            <Rectangle RadiusX="16" RadiusY="16" Stroke="{StaticResource RimStrong}" StrokeThickness="1.5" StrokeDashArray="6 5" Fill="{StaticResource AccentB08}" />
                             <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="460" Margin="32,36">
                                 <Grid Width="84" Height="84" HorizontalAlignment="Center">
-                                    <Ellipse x:Name="EmptyHalo" Fill="#1478F0C8" />
-                                    <Ellipse Margin="10" Fill="{StaticResource AccentContainer}" Stroke="#4078F0C8" StrokeThickness="1" />
+                                    <Ellipse x:Name="EmptyHalo" Fill="{StaticResource AccentB14}" />
+                                    <Ellipse Margin="10" Fill="{StaticResource AccentContainer}" Stroke="{StaticResource AccentB40}" StrokeThickness="1" />
                                     <TextBlock x:Name="EmptyGlyph" Text="&#xE8F1;" FontFamily="{StaticResource Icons}" FontSize="26" Foreground="{StaticResource AccentText}" HorizontalAlignment="Center" VerticalAlignment="Center" />
                                 </Grid>
                                 <TextBlock x:Name="EmptyTitle" Foreground="{StaticResource Text}" FontSize="21" FontWeight="SemiBold" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" Margin="0,20,0,0" />
@@ -377,7 +377,7 @@
                             </StackPanel>
                         </DockPanel>
                     </Border>
-                    <Border x:Name="QuickPairCard" Grid.Column="2" Background="{StaticResource AccentContainer}" BorderBrush="#3378F0C8" BorderThickness="1" CornerRadius="{StaticResource CardRadius}" Padding="26,18">
+                    <Border x:Name="QuickPairCard" Grid.Column="2" Background="{StaticResource AccentContainer}" BorderBrush="{StaticResource AccentB33}" BorderThickness="1" CornerRadius="{StaticResource CardRadius}" Padding="26,18">
                         <UniformGrid Columns="2">
                             <StackPanel VerticalAlignment="Center">
                                 <TextBlock Text="QUICK PAIR" Style="{StaticResource Kicker}" />
@@ -409,8 +409,8 @@
             <Border>
                 <Border.Background>
                     <RadialGradientBrush Center="0.75,0.35" GradientOrigin="0.75,0.35" RadiusX="0.55" RadiusY="0.8">
-                        <GradientStop x:Name="BackdropGlowStop" Color="#2878F0C8" Offset="0" />
-                        <GradientStop Color="#0078F0C8" Offset="1" />
+                        <GradientStop x:Name="BackdropGlowStop" Color="{StaticResource AccentC28}" Offset="0" />
+                        <GradientStop Color="{StaticResource AccentC00}" Offset="1" />
                     </RadialGradientBrush>
                 </Border.Background>
             </Border>

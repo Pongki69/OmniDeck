@@ -19,7 +19,18 @@ import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.animation.AccelerateDecelerateInterpolator
+import androidx.compose.ui.graphics.toArgb
 import kotlin.math.min
+
+/** The chosen accent at [alpha] (0–255). */
+private fun accentAlpha(alpha: Int): Int = Color.argb(alpha.coerceIn(0, 255), Color.red(AppUi.accent), Color.green(AppUi.accent), Color.blue(AppUi.accent))
+
+/** The accent mixed [amount] of the way toward [toward] (black by default), at [alpha]: its deeper shades. */
+private fun tint(alpha: Int, amount: Float, toward: Int = Color.BLACK): Int {
+    val a = AppUi.accent
+    fun mix(x: Int, y: Int) = (x + (y - x) * amount).toInt().coerceIn(0, 255)
+    return Color.argb(alpha.coerceIn(0, 255), mix(Color.red(a), Color.red(toward)), mix(Color.green(a), Color.green(toward)), mix(Color.blue(a), Color.blue(toward)))
+}
 
 /** Controller artwork with a touch-selectable cylindrical Xbox input wheel. */
 class ControllerMappingPreview(
@@ -41,6 +52,7 @@ class ControllerMappingPreview(
         Callout("Left trigger", "LT  Left trigger", .24f, .095f),
         Callout("Left bumper", "LB  Left bumper", .245f, .135f),
         Callout("Left stick", "Left stick", .239f, .337f),
+        Callout("Left stick click", "L3  Left stick click", .239f, .337f),
         Callout("View", "View", .433f, .35f),
         Callout("D-pad Up", "D-pad  ↑", .367f, .52f),
         Callout("D-pad Left", "D-pad  ←", .315f, .58f),
@@ -55,23 +67,17 @@ class ControllerMappingPreview(
         Callout("B", "B  Button", .832f, .345f),
         Callout("A", "A  Button", .765f, .45f),
         Callout("Right stick", "Right stick", .63f, .56f),
+        Callout("Right stick click", "R3  Right stick click", .63f, .56f),
     )
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 12f * density; color = Color.WHITE }
-    private val iconBadge = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 1.2f * density
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-    }
     private val focusFill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val focusRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 2.5f * density
-        color = Color.rgb(120, 240, 200)
+        color = AppUi.accent
     }
     private val card = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(184, 34, 43, 53) }
-    private val selectedCard = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(204, 29, 91, 62) }
+    private val selectedCard = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = tint(204, .62f) }
     private val cardOutline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = density
@@ -80,15 +86,20 @@ class ControllerMappingPreview(
     private val selectedOutline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = density
-        color = Color.argb(220, 120, 240, 200)
+        color = accentAlpha(220)
     }
     private val wheelBody = Paint(Paint.ANTI_ALIAS_FLAG)
     private val wheelEdge = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = density
-        color = Color.argb(142, 36, 92, 80)
+        color = tint(142, .62f)
     }
     private val wheelItem = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val wheelFade = Paint()
+    private val wheelTitle = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(243, 246, 249)
+        typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+    }
     private val wheelGlow = Paint(Paint.ANTI_ALIAS_FLAG)
     private val wheelLabel = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.rgb(230, 238, 246)
@@ -108,9 +119,12 @@ class ControllerMappingPreview(
     private var wheelAnimator: ValueAnimator? = null
     private var velocityTracker: VelocityTracker? = null
     private var lastTickIndex = Math.round(wheelPos)
+
+    init {
+        UiSounds.prepare(context) // loaded before the first tick
+    }
     private var lastTickTime = 0L
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
-    private val pagePaint = Paint()
     private val lightPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     /** True while the wheel is dragged or coasting: the picture highlight follows it continuously. */
     private var liveTracking = false
@@ -126,6 +140,8 @@ class ControllerMappingPreview(
             if (field != value) { field = value; invalidate() }
         }
     private val contentHeight: Float get() = (height - bottomInsetPx).coerceAtLeast(height * .25f)
+    /** Portrait: the panel sits below, leaving a short, wide strip for the controller and wheel. */
+    private val narrow: Boolean get() = bottomInsetPx > 0f
     private var pillAnimator: ValueAnimator? = null
     private var pillExpansion = 1f
     private var highlightAnimator: ValueAnimator? = null
@@ -151,12 +167,11 @@ class ControllerMappingPreview(
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         rowRects.clear()
-        val imageArea = RectF(width * .015f, contentHeight * .19f, width * .66f, contentHeight * .83f)
-        // Plain page colour: no glows or sweeps, so the controller and wheel carry the contrast.
-        // Drawn as a rectangle: inside Compose the canvas isn't clipped to this view, so
-        // drawColor would paint over the editor panel beside it.
-        pagePaint.color = PAGE_COLOR
-        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), pagePaint)
+        // Narrow (portrait): the wheel needs a bigger share of the width so its names fit.
+        val imageArea = if (narrow) RectF(width * .02f, contentHeight * .1f, width * .56f, contentHeight * .92f)
+            else RectF(width * .015f, contentHeight * .19f, width * .66f, contentHeight * .83f)
+        // No page fill: the view is transparent, so the app's own background (glow, dots and
+        // waves, the same as Settings) shows behind the controller and wheel.
         bitmap?.let { source ->
             val scale = min(imageArea.width() / source.width, imageArea.height() / source.height)
             val w = source.width * scale
@@ -184,14 +199,14 @@ class ControllerMappingPreview(
         val lightY = imageBounds.top + imageBounds.height() * .38f
         val radius = imageBounds.width() * .78f
         lightPaint.shader = RadialGradient(cx, lightY, radius,
-            intArrayOf(Color.argb(96, 40, 96, 84), Color.argb(40, 28, 70, 62), Color.TRANSPARENT),
+            intArrayOf(tint(96, .6f), tint(40, .7f), Color.TRANSPARENT),
             floatArrayOf(0f, .55f, 1f), Shader.TileMode.CLAMP)
         canvas.drawCircle(cx, lightY, radius, lightPaint)
 
         // A thin rim of light along the top edge, as if from a light behind the controller.
         val rimY = imageBounds.top + imageBounds.height() * .16f
         lightPaint.shader = RadialGradient(cx, rimY, imageBounds.width() * .42f,
-            intArrayOf(Color.argb(56, 120, 240, 200), Color.TRANSPARENT), null, Shader.TileMode.CLAMP)
+            intArrayOf(accentAlpha(56), Color.TRANSPARENT), null, Shader.TileMode.CLAMP)
         canvas.save()
         canvas.scale(1f, .32f, cx, rimY)
         canvas.drawCircle(cx, rimY, imageBounds.width() * .42f, lightPaint)
@@ -210,22 +225,24 @@ class ControllerMappingPreview(
 
     private fun drawWheel(canvas: Canvas) {
         if (calls.isEmpty()) return
-        val panel = RectF(width * .68f, contentHeight * .045f, width * .99f, contentHeight * .955f)
+        val panel = if (narrow) RectF(width * .575f, contentHeight * .05f, width * .975f, contentHeight * .97f)
+            else RectF(width * .68f, contentHeight * .045f, width * .99f, contentHeight * .955f)
         wheelBody.color = CARD_COLOR
         canvas.drawRoundRect(panel, 24f * density, 24f * density, wheelBody)
         wheelEdge.color = OUTLINE_COLOR
         canvas.drawRoundRect(panel, 24f * density, 24f * density, wheelEdge)
+        // Header: title, and how to use it underneath, like the editor panel's top bar.
+        val pad = 16f * density
+        wheelTitle.textSize = 15f * density
+        canvas.drawText("Xbox inputs", panel.left + pad, panel.top + 26f * density, wheelTitle)
         wheelLabel.textSize = 11f * density
         wheelLabel.color = Color.rgb(170, 181, 195)
-        canvas.drawText("XBOX INPUTS", panel.left + 12f * density, panel.top + 18f * density, wheelLabel)
-        wheelLabel.textSize = 10f * density
-        wheelLabel.color = Color.rgb(170, 181, 195)
-        val hint = "DRAG TO ROTATE"
-        canvas.drawText(hint, panel.left + 12f * density, panel.bottom - 9f * density, wheelLabel)
-        val centerY = panel.centerY()
-        val step = panel.height() * .115f
+        canvas.drawText("Drag to rotate, tap to pick", panel.left + pad, panel.top + 43f * density, wheelLabel)
+        val headerBottom = panel.top + 54f * density
+        val wheelContent = RectF(panel.left + 1f, headerBottom, panel.right - 1f, panel.bottom - 12f * density)
+        val centerY = wheelContent.centerY()
+        val step = wheelContent.height() * .135f
         wheelStep = step.coerceAtLeast(1f)
-        val wheelContent = RectF(panel.left, panel.top + 28f * density, panel.right, panel.bottom - 24f * density)
         val clipSave = canvas.save()
         canvas.clipRect(wheelContent)
         val spinning = dragging || wheelAnimator?.isRunning == true
@@ -251,20 +268,47 @@ class ControllerMappingPreview(
             if (visibleRect.intersect(wheelContent)) rowRects[item.input] = visibleRect
             val alpha = (220 - depth * 38).toInt().coerceAtLeast(90)
             // Solid fill and a crisp outline for the centred item, no glow.
-            wheelItem.color = blend(Color.argb(alpha, 31, 43, 56), Color.argb(255, 23, 50, 54), focus)
+            wheelItem.color = blend(Color.argb(alpha, 31, 43, 56), AccentTokens.container(OmniDeckAccent.current).toArgb(), focus)
             canvas.drawRoundRect(rect, itemHeight * .5f, itemHeight * .5f, wheelItem)
-            wheelEdge.color = blend(Color.argb(alpha / 2, 36, 92, 80), Color.argb(245, 120, 240, 200), focus)
+            wheelEdge.color = blend(tint(alpha / 2, .62f), accentAlpha(245), focus)
             canvas.drawRoundRect(rect, itemHeight * .5f, itemHeight * .5f, wheelEdge)
-            val iconX = rect.left + 16f * density * scale
-            iconBadge.color = blend(Color.argb(alpha / 4, 160, 190, 180), Color.argb(100, 120, 240, 200), focus)
-            canvas.drawCircle(iconX, cy, 8f * density * scale, iconBadge)
-            drawInputIcon(canvas, item.input, iconX, cy, blend(Color.rgb(190, 220, 210), Color.rgb(215, 251, 239), focus))
+            // The same badges as the PC's wheel: face buttons round in their Xbox colours, the rest dark chips.
+            val badgeRight = drawPcBadge(canvas, item.input, rect.left + 10f * density * scale, cy, scale, alpha)
             wheelLabel.color = blend(Color.argb(alpha, 225, 233, 240), Color.WHITE, focus)
             wheelLabel.textSize = (12f + focus) * density * scale
             val baseline = cy - (wheelLabel.ascent() + wheelLabel.descent()) / 2f
-            canvas.drawText(item.label, rect.left + 29f * density * scale, baseline, wheelLabel)
+            val textLeft = badgeRight + 8f * density * scale
+            canvas.drawText(fitText(withoutBadgeCode(item.label), rect.right - 10f * density * scale - textLeft), textLeft, baseline, wheelLabel)
         }
+        // Soft fades where the list meets the header and the bottom edge.
+        val fade = 26f * density
+        wheelFade.shader = LinearGradient(0f, wheelContent.top, 0f, wheelContent.top + fade, CARD_COLOR, Color.TRANSPARENT, Shader.TileMode.CLAMP)
+        canvas.drawRect(wheelContent.left, wheelContent.top, wheelContent.right, wheelContent.top + fade, wheelFade)
+        wheelFade.shader = LinearGradient(0f, wheelContent.bottom - fade, 0f, wheelContent.bottom, Color.TRANSPARENT, CARD_COLOR, Shader.TileMode.CLAMP)
+        canvas.drawRect(wheelContent.left, wheelContent.bottom - fade, wheelContent.right, wheelContent.bottom, wheelFade)
+        wheelFade.shader = null
         canvas.restoreToCount(clipSave)
+    }
+
+    /**
+     * The name without a leading short code ("R3 Right stick click" -> "Right stick click"):
+     * the badge beside it already shows that code.
+     */
+    private fun withoutBadgeCode(label: String): String {
+        val first = label.substringBefore(' ', "")
+        val rest = label.substringAfter(' ', "").trim()
+        val isCode = first.length in 1..3 && first.all { it.isUpperCase() || it.isDigit() }
+        return if (isCode && rest.isNotEmpty()) rest else label
+    }
+
+    /** [text] cut with an ellipsis so it fits [maxWidth] in the wheel's label paint. */
+    private fun fitText(text: String, maxWidth: Float): String {
+        if (maxWidth <= 0f) return ""
+        if (wheelLabel.measureText(text) <= maxWidth) return text
+        val room = maxWidth - wheelLabel.measureText("…")
+        if (room <= 0f) return ""
+        val count = wheelLabel.breakText(text, true, room, null)
+        return text.take(count).trimEnd() + "…"
     }
 
     private fun blend(from: Int, to: Int, t: Float): Int {
@@ -279,6 +323,7 @@ class ControllerMappingPreview(
         val cy = imageBounds.top + imageBounds.height() * highlightY
         val scale = min(imageBounds.width(), imageBounds.height())
         val radius = when {
+            selected.input.endsWith("stick click") -> scale * .05f
             selected.input.contains("stick", ignoreCase = true) -> scale * .09f
             selected.input.contains("D-pad", ignoreCase = true) -> scale * .052f
             selected.input in setOf("Y", "X", "B", "A") -> scale * .047f
@@ -287,7 +332,7 @@ class ControllerMappingPreview(
             else -> scale * .038f
         }
         focusFill.shader = RadialGradient(cx, cy, radius * 1.9f,
-            intArrayOf(Color.argb(115, 120, 240, 200), Color.argb(50, 120, 240, 200), Color.TRANSPARENT),
+            intArrayOf(accentAlpha(115), accentAlpha(50), Color.TRANSPARENT),
             floatArrayOf(0f, .55f, 1f), Shader.TileMode.CLAMP)
         focusFill.alpha = (255 * opacity).toInt()
         canvas.drawCircle(cx, cy, radius * 1.9f, focusFill)
@@ -324,7 +369,7 @@ class ControllerMappingPreview(
             val ry = imageBounds.height() * if (isBumper) .058f else .092f
             focusFill.alpha = (255 * opacity).toInt()
             focusFill.shader = RadialGradient(cx, cy, rx * 1.6f,
-                intArrayOf(Color.argb(140, 120, 240, 200), Color.argb(45, 120, 240, 200), Color.TRANSPARENT),
+                intArrayOf(accentAlpha(140), accentAlpha(45), Color.TRANSPARENT),
                 floatArrayOf(0f, .55f, 1f), Shader.TileMode.CLAMP)
             canvas.drawCircle(cx, cy, rx * 1.6f, focusFill)
             focusFill.shader = null
@@ -349,51 +394,81 @@ class ControllerMappingPreview(
         }
     }
 
-    private fun drawInputIcon(canvas: Canvas, input: String, cx: Float, cy: Float, color: Int) {
-        iconPaint.color = color
-        val r = 5f * density
+    private val badgeFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val badgeRim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val badgeText = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = android.graphics.Typeface.DEFAULT_BOLD; textAlign = Paint.Align.CENTER }
+    private val badgeIcon = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
+
+    /**
+     * The PC wheel's badge for [input] (HostServer ControllerMap.Icon and PadGlyphs.Chip), drawn from [left],
+     * centred on [cy]. Returns the badge's right edge.
+     */
+    private fun drawPcBadge(canvas: Canvas, input: String, left: Float, cy: Float, scale: Float, alpha: Int): Float {
+        val u = density * scale
+        val h = 22f * u
+        val face = when (input) { "A" -> Color.rgb(0x5D, 0xC2, 0x1E); "B" -> Color.rgb(0xE8, 0x3B, 0x3B); "X" -> Color.rgb(0x2B, 0x8A, 0xF0); "Y" -> Color.rgb(0xF5, 0xC2, 0x18); else -> null }
+        val a = (alpha + 35).coerceAtMost(255)
+        fun withAlpha(c: Int, al: Int) = Color.argb(al, Color.red(c), Color.green(c), Color.blue(c))
+        if (face != null) {
+            // Lit from above like the real buttons.
+            val light = Color.rgb(minOf(255, Color.red(face) + 40), minOf(255, Color.green(face) + 40), minOf(255, Color.blue(face) + 40))
+            badgeFill.shader = LinearGradient(0f, cy - h / 2, 0f, cy + h / 2, withAlpha(light, a), withAlpha(face, a), Shader.TileMode.CLAMP)
+            canvas.drawCircle(left + h / 2, cy, h / 2, badgeFill)
+            badgeFill.shader = null
+            badgeRim.color = Color.argb(0x55, 0, 0, 0)
+            badgeRim.strokeWidth = u
+            canvas.drawCircle(left + h / 2, cy, h / 2 - u / 2, badgeRim)
+            badgeText.textSize = 11f * u
+            badgeText.color = if (input == "Y") Color.argb(a, 0x2A, 0x1E, 0x00) else Color.argb(a, 255, 255, 255)
+            canvas.drawText(input, left + h / 2, cy - (badgeText.ascent() + badgeText.descent()) / 2f, badgeText)
+            return left + h
+        }
+        val label = when {
+            input.contains("trigger") -> if (input.startsWith("Left")) "LT" else "RT"
+            input.contains("bumper") -> if (input.startsWith("Left")) "LB" else "RB"
+            input.endsWith("stick click") -> if (input.startsWith("Left")) "L3" else "R3"
+            input.contains("stick") -> if (input.startsWith("Left")) "LS" else "RS"
+            else -> null
+        }
+        badgeText.textSize = 9.5f * u
+        val w = if (label != null) maxOf(h, badgeText.measureText(label) + 12f * u) else h
+        val r = RectF(left, cy - h / 2, left + w, cy + h / 2)
+        badgeFill.color = Color.argb(a, 0x1F, 0x2B, 0x38) // CardRaised
+        canvas.drawRoundRect(r, h / 2, h / 2, badgeFill)
+        badgeRim.color = Color.argb(a, 0x36, 0x48, 0x5C) // RimStrong
+        badgeRim.strokeWidth = u
+        canvas.drawRoundRect(RectF(r.left + u / 2, r.top + u / 2, r.right - u / 2, r.bottom - u / 2), h / 2, h / 2, badgeRim)
+        val ink = Color.argb(a, 0xD5, 0xDC, 0xE5) // TabText
+        val cx = r.centerX()
+        if (label != null) {
+            badgeText.color = ink
+            canvas.drawText(label, cx, cy - (badgeText.ascent() + badgeText.descent()) / 2f, badgeText)
+            return r.right
+        }
+        // Symbols drawn as shapes (the PC uses ✛ ⧉ ≡ ⊗, which not every phone font has).
+        badgeIcon.color = ink
+        badgeIcon.strokeWidth = 1.5f * u
+        val s = 4.5f * u
         when {
-            input in setOf("Y", "X", "B", "A") -> {
-                canvas.drawCircle(cx, cy, r, iconPaint)
-                text.textSize = 8f * density
-                text.color = color
-                val baseline = cy - (text.ascent() + text.descent()) / 2f
-                canvas.drawText(input, cx - text.measureText(input) / 2f, baseline, text)
-                text.textSize = 12f * density
+            input.startsWith("D-pad") -> {
+                badgeIcon.strokeWidth = 2.2f * u
+                canvas.drawLine(cx - s, cy, cx + s, cy, badgeIcon)
+                canvas.drawLine(cx, cy - s, cx, cy + s, badgeIcon)
             }
-            input.contains("stick", ignoreCase = true) || input == "L3" || input == "R3" -> {
-                canvas.drawCircle(cx, cy, r, iconPaint)
-                canvas.drawCircle(cx, cy, 1.6f * density, iconPaint)
+            input == "View" -> {
+                badgeIcon.strokeWidth = 1.2f * u
+                canvas.drawRect(cx - s, cy - s * .2f, cx + s * .25f, cy + s * .85f, badgeIcon)
+                canvas.drawRect(cx - s * .25f, cy - s * .85f, cx + s, cy + s * .2f, badgeIcon)
             }
-            input.contains("D-pad", ignoreCase = true) -> {
-                canvas.drawRoundRect(RectF(cx - r, cy - r, cx + r, cy + r), 1.6f * density, 1.6f * density, iconPaint)
-                val direction = when {
-                    input.endsWith("Up") -> 0
-                    input.endsWith("Right") -> 1
-                    input.endsWith("Down") -> 2
-                    else -> 3
-                }
-                val (dx, dy) = when (direction) {
-                    0 -> 0f to -1f
-                    1 -> 1f to 0f
-                    2 -> 0f to 1f
-                    else -> -1f to 0f
-                }
-                canvas.drawLine(cx - dx * 2.5f * density, cy - dy * 2.5f * density,
-                    cx + dx * 2.5f * density, cy + dy * 2.5f * density, iconPaint)
-            }
-            input.contains("trigger", ignoreCase = true) || input.contains("bumper", ignoreCase = true) -> {
-                canvas.drawRoundRect(RectF(cx - 6f * density, cy - 3.5f * density,
-                    cx + 6f * density, cy + 3.5f * density), 3f * density, 3f * density, iconPaint)
-                canvas.drawLine(cx, cy - 2f * density, cx, cy + 2f * density, iconPaint)
-            }
-            else -> {
-                canvas.drawRoundRect(RectF(cx - 5f * density, cy - 4f * density,
-                    cx + 5f * density, cy + 4f * density), 2f * density, 2f * density, iconPaint)
-                canvas.drawCircle(cx - 2f * density, cy, .7f * density, iconPaint)
-                canvas.drawCircle(cx + 2f * density, cy, .7f * density, iconPaint)
+            input == "Menu" -> listOf(-.6f, 0f, .6f).forEach { canvas.drawLine(cx - s * .9f, cy + it * s, cx + s * .9f, cy + it * s, badgeIcon) }
+            else -> { // Xbox Guide
+                badgeIcon.strokeWidth = 1.3f * u
+                canvas.drawCircle(cx, cy, s * 1.05f, badgeIcon)
+                canvas.drawLine(cx - s * .55f, cy - s * .55f, cx + s * .55f, cy + s * .55f, badgeIcon)
+                canvas.drawLine(cx + s * .55f, cy - s * .55f, cx - s * .55f, cy + s * .55f, badgeIcon)
             }
         }
+        return r.right
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -434,7 +509,11 @@ class ControllerMappingPreview(
                 } else {
                     liveTracking = false
                     val wheelInput = rowRects.entries.firstOrNull { it.value.contains(event.x, event.y) }?.key
-                    val input = wheelInput ?: findControllerInput(event.x, event.y)
+                    val input = wheelInput ?: findControllerInput(event.x, event.y)?.let { hit ->
+                        // A stick and its click share a spot: tapping the selected one again switches between them.
+                        val twin = if (hit.endsWith(" click")) hit.removeSuffix(" click") else "$hit click"
+                        if (twin in inputs && (shownInput == hit || shownInput == twin)) (if (shownInput == hit) twin else hit) else hit
+                    }
                     if (input != null && input in inputs) select(input) else clearSelection()
                 }
                 dragging = false
@@ -526,11 +605,14 @@ class ControllerMappingPreview(
     private fun tickIfCrossed() {
         val index = Math.round(wheelPos)
         if (index == lastTickIndex) return
+        val goingUp = index < lastTickIndex
         lastTickIndex = index
         val now = android.os.SystemClock.uptimeMillis()
         if (now - lastTickTime >= MIN_TICK_GAP_MS) {
             lastTickTime = now
             performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            // Heard as well as felt: a little higher turning up, lower turning down, like the PC app.
+            UiSounds.play(context, if (goingUp) UiSounds.Cue.TICK_UP else UiSounds.Cue.TICK_DOWN)
         }
     }
 
@@ -547,7 +629,7 @@ class ControllerMappingPreview(
         wheelAnimator = ValueAnimator.ofFloat(start, target).apply {
             duration = SETTLE_MS + 40L * kotlin.math.abs(delta).coerceAtMost(6)
             interpolator = DecelerateInterpolator(1.5f)
-            addUpdateListener { wheelPos = it.animatedValue as Float; invalidate() }
+            addUpdateListener { wheelPos = it.animatedValue as Float; tickIfCrossed(); invalidate() }
             start()
         }
     }
@@ -589,7 +671,7 @@ class ControllerMappingPreview(
         val newIndex = calls.indexOfFirst { it.input == input }
         if (newIndex < 0) return
         val changed = input != selectedInput
-        if (changed && animateWheel) playSoundEffect(SoundEffectConstants.CLICK)
+        if (changed && animateWheel) UiSounds.play(context, UiSounds.Cue.SELECT)
         if (changed) {
             animateHighlight(input)
             animateControllerView(input)
@@ -670,8 +752,8 @@ class ControllerMappingPreview(
     private companion object {
         // Same levels as the app theme: page, card, outline.
         val PAGE_COLOR = Color.rgb(8, 12, 18)
-        val CARD_COLOR = Color.rgb(20, 30, 41)
-        val OUTLINE_COLOR = Color.rgb(54, 72, 92)
+        val CARD_COLOR = Color.rgb(0x10, 0x19, 0x22) // EditorPanelColor
+        val OUTLINE_COLOR = Color.rgb(0x26, 0x38, 0x4A) // EditorPanelEdge
 
         /** How long the wheel keeps coasting; higher feels slipperier. */
         const val FRICTION_SECONDS = .32f

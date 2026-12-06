@@ -88,7 +88,6 @@ internal static class Native
     [DllImport("kernel32.dll", SetLastError = true)]
     public static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out uint processId);
 
-    private const uint ProcessQueryLimitedInformation = 0x1000;
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern IntPtr OpenProcess(uint access, bool inherit, uint processId);
@@ -161,6 +160,81 @@ internal static class Native
 
     [DllImport("kernel32.dll")]
     public static extern IntPtr GetCurrentProcess();
+
+    // ---------------- Integrity: windows that run as administrator ----------------
+
+    /// <summary>Windows' integrity levels: normal apps run at Medium, "Run as administrator" at High.</summary>
+    public const int MediumIntegrity = 0x2000, HighIntegrity = 0x3000;
+    private const int TokenIntegrityLevelClass = 25;
+    private const uint ProcessQueryLimitedInformation = 0x1000;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT { public int X, Y; }
+
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern bool GetCursorPos(out POINT point);
+    [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(POINT point);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+    [DllImport("advapi32.dll", SetLastError = true)] private static extern bool GetTokenInformation(IntPtr token, int infoClass, IntPtr info, int length, out int needed);
+    [DllImport("advapi32.dll")] private static extern IntPtr GetSidSubAuthorityCount(IntPtr sid);
+    [DllImport("advapi32.dll")] private static extern IntPtr GetSidSubAuthority(IntPtr sid, uint index);
+
+    private static int? _ownIntegrity;
+
+    /// <summary>This process's integrity level.</summary>
+    public static int OwnIntegrity => _ownIntegrity ??= TokenIntegrity(GetCurrentProcess()) ?? MediumIntegrity;
+
+    /// <summary>
+    /// The highest integrity level among the windows that would get input now: the focused window and the
+    /// one under the mouse. A window whose process can't even be looked at counts as higher than anything,
+    /// since that's how an administrator's process looks to a normal one. 0 when there is no window.
+    /// </summary>
+    public static int TargetIntegrity()
+    {
+        int level = 0;
+        IntPtr foreground = GetForegroundWindow();
+        if (foreground != IntPtr.Zero) level = Math.Max(level, WindowIntegrity(foreground));
+        if (GetCursorPos(out var cursor) && WindowFromPoint(cursor) is var under && under != IntPtr.Zero && under != foreground)
+            level = Math.Max(level, WindowIntegrity(under));
+        return level;
+    }
+
+    private static int WindowIntegrity(IntPtr window)
+    {
+        if (GetWindowThreadProcessId(window, out uint pid) == 0 || pid == 0) return 0;
+        if (pid == (uint)Environment.ProcessId) return OwnIntegrity;
+        IntPtr process = OpenProcess(ProcessQueryLimitedInformation, false, pid);
+        if (process == IntPtr.Zero) return int.MaxValue;
+        try
+        {
+            return TokenIntegrity(process) ?? int.MaxValue;
+        }
+        finally
+        {
+            CloseHandle(process);
+        }
+    }
+
+    private static int? TokenIntegrity(IntPtr process)
+    {
+        if (!OpenProcessToken(process, TokenQuery, out IntPtr token)) return null;
+        IntPtr buffer = IntPtr.Zero;
+        try
+        {
+            GetTokenInformation(token, TokenIntegrityLevelClass, IntPtr.Zero, 0, out int needed);
+            if (needed <= 0) return null;
+            buffer = Marshal.AllocHGlobal(needed);
+            if (!GetTokenInformation(token, TokenIntegrityLevelClass, buffer, needed, out _)) return null;
+            IntPtr sid = Marshal.ReadIntPtr(buffer); // TOKEN_MANDATORY_LABEL.Label.Sid
+            int count = Marshal.ReadByte(GetSidSubAuthorityCount(sid));
+            return count == 0 ? null : Marshal.ReadInt32(GetSidSubAuthority(sid, (uint)(count - 1)));
+        }
+        finally
+        {
+            if (buffer != IntPtr.Zero) Marshal.FreeHGlobal(buffer);
+            CloseHandle(token);
+        }
+    }
 
     // ---------------- Tokens ----------------
 

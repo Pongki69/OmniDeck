@@ -118,12 +118,55 @@ public sealed class TrackingRules
 
 public enum OverlayCorner { TopLeft, TopRight, BottomLeft, BottomRight }
 
+/// <summary>The app's accent colour. Mint is the original OmniDeck look.</summary>
+/// <summary>The phone's stream settings as it sent them. MaxHeight 0 means the PC's own size.</summary>
+public sealed class PhoneRequest
+{
+    public int MaxHeight { get; set; }
+    public int Fps { get; set; }
+    public int BitrateMbps { get; set; }
+    public VideoCodec Codec { get; set; }
+    public LatencyProfile Mode { get; set; }
+    /// <summary>Null until a phone new enough to say has connected.</summary>
+    public bool? SmoothPlayback { get; set; }
+}
+
+public enum ThemeColor { Mint, Sky, Violet, Rose, Coral, Gold, Lime }
+
+/// <summary>The performance overlay's readings, each on or off. All on by default.</summary>
+public sealed class OverlayItems
+{
+    public bool Fps { get; set; } = true;
+    public bool FrameTime { get; set; } = true;
+    public bool CpuUsage { get; set; } = true;
+    public bool CpuTemperature { get; set; } = true;
+    public bool CpuPower { get; set; } = true;
+    public bool GpuUsage { get; set; } = true;
+    public bool GpuTemperature { get; set; } = true;
+    public bool GpuPower { get; set; } = true;
+    public bool Stream { get; set; } = true;
+
+    public OverlayItems Clone() => (OverlayItems)MemberwiseClone();
+}
+
 /// <summary>Auto: controller layout while a controller is in use, normal layout once the mouse moves. On: always. Off: no controller navigation.</summary>
 public enum ControllerUiMode { Auto = 0, On = 1, Off = 2 }
 
 public sealed class HostSettings
 {
     public StreamProfile DefaultProfile { get; set; } = new();
+
+    /// <summary>What the phone's own settings asked for last time, so "Phone decides" can show the real value.</summary>
+    public PhoneRequest? LastPhoneRequest { get; set; }
+
+    /// <summary>This PC's permanent nine-digit ID (0 until first run assigns one).</summary>
+    public uint DeviceId { get; set; }
+
+    /// <summary>
+    /// Key derived from the access password, encrypted for this Windows user (<see cref="SecretVault"/>), or null when
+    /// there is none. The password itself is never stored. Older versions wrote it as plain Base64; it is upgraded on start.
+    /// </summary>
+    public string? AccessPasswordKey { get; set; }
     public AutomationOptions Automation { get; set; } = new();
     public TrackingRules Tracking { get; set; } = new();
     public ChordSettings Chords { get; set; } = new();
@@ -140,8 +183,14 @@ public sealed class HostSettings
     /// <summary>When the big-target, button-prompt controller layout shows. Off also turns controller navigation off.</summary>
     public ControllerUiMode ControllerMode { get; set; } = ControllerUiMode.Auto;
 
-    /// <summary>Soft clicks when moving with a controller. Off by default.</summary>
-    public bool NavigationSounds { get; set; }
+    /// <summary>Console-style menu sounds (controller, mouse and keyboard), and a swell when a game starts. On by default.</summary>
+    public bool NavigationSounds { get; set; } = true;
+
+    /// <summary>B confirms and A goes back (Nintendo style). The phone app's own setting overrides it when a phone connects.</summary>
+    public bool ConfirmWithB { get; set; }
+
+    /// <summary>How loud the menu sounds are, 0–100.</summary>
+    public int NavigationSoundVolume { get; set; } = 70;
 
     /// <summary>
     /// Desktop mouse mode: with no library game in front, hold the Xbox (Guide) button and use the right
@@ -154,6 +203,14 @@ public sealed class HostSettings
     public ControllerUiMode EffectiveControllerMode => ControllerNavigation ? ControllerMode : ControllerUiMode.Off;
     public bool TelemetryOverlay { get; set; }
     public OverlayCorner OverlayCorner { get; set; } = OverlayCorner.TopRight;
+    /// <summary>Which readings the performance overlay shows.</summary>
+    public OverlayItems OverlayItems { get; set; } = new();
+
+    /// <summary>Accent colour of the whole app. Applied at start-up.</summary>
+    public ThemeColor ThemeColor { get; set; } = ThemeColor.Mint;
+
+    /// <summary>Play the logo intro when OmniDeck opens.</summary>
+    public bool PlayIntro { get; set; } = true;
 
     /// <summary>The user closed the "install PresentMon for game FPS" notice on the Performance page.</summary>
     public bool HidePresentMonTip { get; set; }

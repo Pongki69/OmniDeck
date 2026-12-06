@@ -15,7 +15,8 @@ namespace RemoteGameStreamer.Host.UI;
 /// The phone app's controller screen, on the PC: a photo of an Xbox controller beside a rotating "Xbox inputs"
 /// wheel. Turn the wheel (scroll, drag, arrow keys or the d-pad) or click an input, and a mint ring slides to it
 /// on the controller; bumpers and triggers switch to the top view. Pressing a real button lights it and turns the
-/// wheel to it, so the same screen is also the button tester.
+/// wheel to it, so the same screen is also the button tester. The wheel has momentum: a flick of the scroll
+/// wheel or a fling of the mouse keeps it turning until friction slows it onto an input, ticking at each one.
 /// </summary>
 public sealed class ControllerMap : Grid
 {
@@ -27,7 +28,8 @@ public sealed class ControllerMap : Grid
     {
         new("LT  Left trigger", .24, .095, Analog: s => s.LeftTrigger > .1),
         new("LB  Left bumper", .245, .135, PadButtons.LeftShoulder),
-        new("Left stick", .239, .337, PadButtons.LeftThumb, s => Math.Abs(s.LeftX) > .3 || Math.Abs(s.LeftY) > .3),
+        new("Left stick", .239, .337, Analog: s => Math.Abs(s.LeftX) > .3 || Math.Abs(s.LeftY) > .3),
+        new("Left stick click  L3", .239, .337, PadButtons.LeftThumb),
         new("View", .433, .35, PadButtons.Back),
         new("D-pad  ↑", .367, .52, PadButtons.DpadUp),
         new("D-pad  ←", .315, .58, PadButtons.DpadLeft),
@@ -41,7 +43,8 @@ public sealed class ControllerMap : Grid
         new("Menu", .568, .35, PadButtons.Start),
         new("B  Button", .832, .345, PadButtons.B),
         new("A  Button", .765, .45, PadButtons.A),
-        new("Right stick", .63, .56, PadButtons.RightThumb, s => Math.Abs(s.RightX) > .3 || Math.Abs(s.RightY) > .3),
+        new("Right stick", .63, .56, Analog: s => Math.Abs(s.RightX) > .3 || Math.Abs(s.RightY) > .3),
+        new("Right stick click  R3", .63, .56, PadButtons.RightThumb),
     };
 
     private const double PhotoAspect = 1536.0 / 1024.0;
@@ -65,6 +68,15 @@ public sealed class ControllerMap : Grid
     private Point? _dragFrom;
     private double _dragStartPos;
     private PadButtons _lastButtons;
+
+    // Momentum: velocity in items per second, slowed by friction each frame until it settles on an input.
+    private const double NotchImpulse = 5.5, MaxSpeed = 40, Friction = 3.4, SettleSpeed = 2.2;
+    private double _velocity;
+    private bool _spinning;
+    private TimeSpan _lastFrame;
+    private int _tickAt = -1;
+    private long _lastTick;
+    private readonly List<(long Ms, double Pos)> _dragTrail = new();
 
     /// <summary>Wheel position in items, animated; whole numbers centre an item.</summary>
     private static readonly DependencyProperty WheelPosProperty = DependencyProperty.Register(
@@ -91,7 +103,21 @@ public sealed class ControllerMap : Grid
         _photo.Children.Add(pictures);
         _photo.Children.Add(_overlay);
         var box = new AspectRatioBox { Ratio = 1 / PhotoAspect, Child = _photo, MaxWidth = 620 };
-        _photo.SizeChanged += (_, _) => PlaceRing(animate: false);
+        _photo.SizeChanged += (_, _) => PlaceRing();
+        // The photo is clickable too: click a button, stick, bumper or trigger to highlight it.
+        _photo.Background = Brushes.Transparent;
+        _photo.MouseMove += (_, e) => _photo.Cursor = SpotAt(e.GetPosition(_photo)) >= 0 ? Cursors.Hand : null;
+        _photo.MouseLeftButtonUp += (_, e) =>
+        {
+            int hit = SpotAt(e.GetPosition(_photo));
+            if (hit < 0) return;
+            e.Handled = true;
+            // A stick and its click share a spot: clicking the selected one again switches between them.
+            int twin = TwinOf(hit);
+            if (twin >= 0 && (_selected == hit || _selected == twin)) hit = _selected == hit ? twin : hit;
+            if (hit != _selected) Select(hit);
+            NavSounds.Play(NavSounds.Cue.Select);
+        };
 
         var left = new DockPanel();
         var status = new StackPanel { Margin = new Thickness(4, 10, 0, 0) };
@@ -108,9 +134,14 @@ public sealed class ControllerMap : Grid
         _wheel.SizeChanged += (_, _) => OnWheelPos(_wheelPos);
         _wheel.MouseWheel += (_, e) =>
         {
-            Step(e.Delta > 0 ? -1 : 1);
             e.Handled = true;
+            if (!Motion.Enabled) { Step(e.Delta > 0 ? -1 : 1); return; }
+            double notches = -e.Delta / 120.0, impulse = notches * NotchImpulse;
+            // Each notch adds speed; turning the other way first cancels what's left.
+            if (Math.Sign(impulse) != Math.Sign(_velocity)) _velocity = 0;
+            Spin(Math.Clamp(_velocity + impulse, -MaxSpeed, MaxSpeed));
         };
+        Unloaded += (_, _) => StopSpin();
         _wheel.MouseLeftButtonDown += OnDragStart;
         _wheel.MouseMove += OnDrag;
         _wheel.MouseLeftButtonUp += OnDragEnd;
@@ -137,6 +168,7 @@ public sealed class ControllerMap : Grid
         Children.Add(panel);
 
         _wheelPos = _selected;
+        _tickAt = _selected;
         SetValue(WheelPosProperty, (double)_selected);
         Select(_selected, animateWheel: false);
         Show(PadSnapshot.Disconnected);
@@ -190,6 +222,8 @@ public sealed class ControllerMap : Grid
             var l when l.StartsWith("RT") => "RT",
             var l when l.StartsWith("LB") => "LB",
             var l when l.StartsWith("RB") => "RB",
+            var l when l.StartsWith("Left stick click") => "L3",
+            var l when l.StartsWith("Right stick click") => "R3",
             var l when l.StartsWith("Left stick") => "LS",
             var l when l.StartsWith("Right stick") => "RS",
             var l when l.StartsWith("D-pad") => "✛",
@@ -214,6 +248,7 @@ public sealed class ControllerMap : Grid
 
     private void Select(int index, bool animateWheel = true)
     {
+        StopSpin();
         _selected = index;
         // Turn the short way round to the item, from wherever the wheel is now.
         double delta = index - Wrap(_wheelPos);
@@ -226,24 +261,44 @@ public sealed class ControllerMap : Grid
             BeginAnimation(WheelPosProperty, null);
             SetValue(WheelPosProperty, target);
         }
-        var spot = Spots[index];
-        _caption.Text = spot.Label.Replace("  ", " · ");
-        bool top = IsShoulder(spot);
-        if (top != _topView)
-        {
-            _topView = top;
-            var d = TimeSpan.FromMilliseconds(420);
-            _top.BeginAnimation(OpacityProperty, new DoubleAnimation(top ? 1 : 0, d) { EasingFunction = new QuinticEase { EasingMode = EasingMode.EaseOut } });
-            _front.BeginAnimation(OpacityProperty, new DoubleAnimation(top ? 0 : 1, d) { EasingFunction = new QuinticEase { EasingMode = EasingMode.EaseOut } });
-            foreach (var (i, p) in _pressed) p.Visibility = IsShoulder(Spots[i]) == top ? Visibility.Visible : Visibility.Hidden;
-        }
-        PlaceRing(animate: true);
+        _caption.Text = Spots[index].Label.Replace("  ", " · ");
         Highlight();
+    }
+
+    /// <summary>Front photo for the face of the pad, top photo for bumpers and triggers, cross-faded.</summary>
+    private void SetView(bool top)
+    {
+        if (top == _topView) return;
+        _topView = top;
+        var d = TimeSpan.FromMilliseconds(Motion.Enabled ? 300 : 0);
+        _top.BeginAnimation(OpacityProperty, new DoubleAnimation(top ? 1 : 0, d) { EasingFunction = new QuinticEase { EasingMode = EasingMode.EaseOut } });
+        _front.BeginAnimation(OpacityProperty, new DoubleAnimation(top ? 0 : 1, d) { EasingFunction = new QuinticEase { EasingMode = EasingMode.EaseOut } });
+        foreach (var (i, p) in _pressed) p.Visibility = IsShoulder(Spots[i]) == top ? Visibility.Visible : Visibility.Hidden;
     }
 
     private void OnWheelPos(double pos)
     {
+        bool goingUp = pos < _wheelPos;
         _wheelPos = pos;
+        int nearest = Wrap(pos);
+        FollowWheel(pos);
+        if (nearest != _tickAt)
+        {
+            // A detent: tick as each input passes the centre (a very fast spin skips some, like a real wheel).
+            _tickAt = nearest;
+            long now = Environment.TickCount64;
+            if (now - _lastTick >= 28)
+            {
+                _lastTick = now;
+                NavSounds.Play(NavSounds.Cue.Tick, goingUp ? NavSounds.Way.Up : NavSounds.Way.Down);
+            }
+            if (_spinning || _dragFrom != null)
+            {
+                _selected = nearest;
+                _caption.Text = Spots[nearest].Label.Replace("  ", " · ");
+                Highlight();
+            }
+        }
         double w = _wheel.ActualWidth, h = _wheel.ActualHeight;
         if (w <= 0 || h <= 0) return;
         for (int i = 0; i < _items.Length; i++)
@@ -285,8 +340,10 @@ public sealed class ControllerMap : Grid
     private void OnDragStart(object sender, MouseButtonEventArgs e)
     {
         _wheel.Focus();
+        StopSpin();
         _dragFrom = e.GetPosition(_wheel);
         _dragStartPos = _wheelPos;
+        _dragTrail.Clear();
         _wheel.CaptureMouse();
     }
 
@@ -296,13 +353,9 @@ public sealed class ControllerMap : Grid
         double pos = _dragStartPos - (e.GetPosition(_wheel).Y - from.Y) / ItemStep;
         BeginAnimation(WheelPosProperty, null);
         SetValue(WheelPosProperty, pos);
-        int nearest = Wrap(pos);
-        if (nearest != _selected)
-        {
-            _selected = nearest;
-            _caption.Text = Spots[nearest].Label.Replace("  ", " · ");
-            Highlight();
-        }
+        long now = Environment.TickCount64;
+        _dragTrail.Add((now, pos));
+        _dragTrail.RemoveAll(p => now - p.Ms > 100); // only the last moment counts for a fling
     }
 
     private void OnDragEnd(object sender, MouseButtonEventArgs e)
@@ -313,12 +366,60 @@ public sealed class ControllerMap : Grid
         _dragFrom = null;
         if (moved)
         {
-            Select(Wrap(_wheelPos)); // settle on the nearest input
+            // A fling keeps turning; a slow drag settles on the nearest input.
+            double speed = 0;
+            long now = Environment.TickCount64;
+            _dragTrail.RemoveAll(p => now - p.Ms > 100);
+            if (_dragTrail.Count >= 2 && Motion.Enabled)
+            {
+                var (t0, p0) = _dragTrail[0];
+                var (t1, p1) = _dragTrail[^1];
+                if (t1 > t0) speed = (p1 - p0) / ((t1 - t0) / 1000.0);
+            }
+            if (Math.Abs(speed) > SettleSpeed * 1.5) Spin(Math.Clamp(speed, -MaxSpeed, MaxSpeed));
+            else Select(Wrap(_wheelPos));
             return;
         }
         // A click picks the item under the pointer (the wheel holds the mouse while pressed, so items never see it).
         for (var d = _wheel.InputHitTest(at) as DependencyObject; d != null && d != _wheel; d = VisualTreeHelper.GetParent(d))
             if (d is Border { Tag: int index }) { Select(index); return; }
+    }
+
+    // ---------------- Momentum ----------------
+
+    private void Spin(double velocity)
+    {
+        _velocity = velocity;
+        if (_spinning) return;
+        _spinning = true;
+        BeginAnimation(WheelPosProperty, null); // take over from any settling animation, from where it is now
+        SetValue(WheelPosProperty, _wheelPos);
+        _lastFrame = TimeSpan.Zero;
+        CompositionTarget.Rendering += OnFrame;
+    }
+
+    private void StopSpin()
+    {
+        if (!_spinning) return;
+        _spinning = false;
+        _velocity = 0;
+        CompositionTarget.Rendering -= OnFrame;
+    }
+
+    private void OnFrame(object? sender, EventArgs e)
+    {
+        var now = ((RenderingEventArgs)e).RenderingTime;
+        if (now == _lastFrame) return; // the same frame reported twice
+        double dt = _lastFrame == TimeSpan.Zero ? 1 / 60.0 : Math.Clamp((now - _lastFrame).TotalSeconds, 0, 0.05);
+        _lastFrame = now;
+        SetValue(WheelPosProperty, _wheelPos + _velocity * dt);
+        _velocity *= Math.Exp(-Friction * dt);
+        if (Math.Abs(_velocity) > SettleSpeed) return;
+        // Slow enough: glide onto the next input in the direction it was turning.
+        double direction = Math.Sign(_velocity);
+        StopSpin();
+        double target = direction > 0 ? Math.Ceiling(_wheelPos - 0.05) : direction < 0 ? Math.Floor(_wheelPos + 0.05) : Math.Round(_wheelPos);
+        Select(Wrap(target));
     }
 
     private void OnKey(object sender, KeyEventArgs e)
@@ -349,6 +450,7 @@ public sealed class ControllerMap : Grid
         }
         double r = s.Label switch
         {
+            var l when l.Contains("stick click") => m * .05,
             var l when l.Contains("stick") => m * .09,
             var l when l.StartsWith("D-pad") => m * .052,
             var l when l.EndsWith("Button") => m * .047,
@@ -357,44 +459,85 @@ public sealed class ControllerMap : Grid
         return (new Point(s.X * w, s.Y * h), new Size(r * 2, r * 2), r);
     }
 
-    private void PlaceRing(bool animate)
+    /// <summary>The input under a point on the photo (only those on the photo showing), or -1.</summary>
+    private int SpotAt(Point p)
+    {
+        int best = -1;
+        double bestDistance = double.MaxValue;
+        for (int i = 0; i < Spots.Length; i++)
+        {
+            if (IsShoulder(Spots[i]) != _topView) continue;
+            var (c, size, _) = RingFor(Spots[i]);
+            // A little bigger than the ring, so small buttons are easy to hit; the closest wins where they overlap.
+            double rx = size.Width / 2 * 1.35, ry = size.Height / 2 * 1.35;
+            double dx = (p.X - c.X) / rx, dy = (p.Y - c.Y) / ry, d = dx * dx + dy * dy;
+            if (d <= 1 && d < bestDistance) { best = i; bestDistance = d; }
+        }
+        return best;
+    }
+
+    /// <summary>The other input at the same spot (a stick and its click), or -1.</summary>
+    private static int TwinOf(int index)
+    {
+        for (int i = 0; i < Spots.Length; i++)
+            if (i != index && Spots[i].X == Spots[index].X && Spots[i].Y == Spots[index].Y) return i;
+        return -1;
+    }
+
+    private int _tintFor = -1;
+
+    /// <summary>
+    /// Puts the ring where the wheel is, live: between two inputs it glides from one to the next in step with
+    /// the wheel (spinning, dragging or settling), and switches photo as the wheel reaches a bumper or trigger.
+    /// </summary>
+    private void FollowWheel(double pos)
     {
         if (_photo.ActualWidth <= 0) return;
-        var (c, size, corner) = RingFor(Spots[_selected]);
+        int nearest = Wrap(pos);
+        SetView(IsShoulder(Spots[nearest]));
+        Tint(nearest);
+
+        double floor = Math.Floor(pos), f = pos - floor;
+        int a = Wrap(floor), b = Wrap(floor + 1);
+        var (c, size, corner) = RingFor(Spots[nearest]);
+        if (IsShoulder(Spots[a]) == IsShoulder(Spots[b]))
+        {
+            // Same photo: glide. Smoothstep lingers on each input a moment, like a wheel clicking into a detent.
+            double t = f * f * (3 - 2 * f);
+            var (ca, sa, ra) = RingFor(Spots[a]);
+            var (cb, sb, rb) = RingFor(Spots[b]);
+            c = new Point(ca.X + (cb.X - ca.X) * t, ca.Y + (cb.Y - ca.Y) * t);
+            size = new Size(sa.Width + (sb.Width - sa.Width) * t, sa.Height + (sb.Height - sa.Height) * t);
+            corner = ra + (rb - ra) * t;
+        }
         _ring.Width = size.Width;
         _ring.Height = size.Height;
         _ring.CornerRadius = new CornerRadius(corner);
         double glow = Math.Max(size.Width, size.Height) * 1.9;
         _glow.Width = _glow.Height = glow;
-        // The highlight takes the input's own colour: green for A, red for B, blue for X, yellow for Y; mint otherwise.
-        var tint = PadGlyphs.FaceColor(FaceLetter(Spots[_selected])) ?? Color.FromRgb(0x78, 0xF0, 0xC8);
+        _ringAt.X = c.X - size.Width / 2;
+        _ringAt.Y = c.Y - size.Height / 2;
+        var glowAt = (TranslateTransform)_glow.RenderTransform;
+        glowAt.X = c.X - glow / 2;
+        glowAt.Y = c.Y - glow / 2;
+    }
+
+    /// <summary>The highlight takes the input's own colour: green for A, red for B, blue for X, yellow for Y; the accent otherwise.</summary>
+    private void Tint(int index)
+    {
+        if (index == _tintFor) return;
+        _tintFor = index;
+        var tint = PadGlyphs.FaceColor(FaceLetter(Spots[index])) ?? Theme.Accent;
         Color A(byte alpha) => Color.FromArgb(alpha, tint.R, tint.G, tint.B);
         _glow.Fill = new RadialGradientBrush(new GradientStopCollection { new(A(0x73), 0), new(A(0x32), .55), new(A(0), 1) });
         var light = Color.FromRgb((byte)Math.Min(255, tint.R + 70), (byte)Math.Min(255, tint.G + 70), (byte)Math.Min(255, tint.B + 70));
         _ring.BorderBrush = new LinearGradientBrush(light, tint, 90);
         _ring.Background = new LinearGradientBrush(A(0x30), A(0x08), 90);
-        double x = c.X - size.Width / 2, y = c.Y - size.Height / 2;
-        var glowAt = (TranslateTransform)_glow.RenderTransform;
-        if (animate && Motion.Enabled)
-        {
-            var d = TimeSpan.FromMilliseconds(320);
-            var ease = new QuinticEase { EasingMode = EasingMode.EaseOut };
-            _ringAt.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(x, d) { EasingFunction = ease });
-            _ringAt.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(y, d) { EasingFunction = ease });
-            glowAt.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(c.X - glow / 2, d) { EasingFunction = ease });
-            glowAt.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(c.Y - glow / 2, d) { EasingFunction = ease });
-        }
-        else
-        {
-            _ringAt.BeginAnimation(TranslateTransform.XProperty, null);
-            _ringAt.BeginAnimation(TranslateTransform.YProperty, null);
-            glowAt.BeginAnimation(TranslateTransform.XProperty, null);
-            glowAt.BeginAnimation(TranslateTransform.YProperty, null);
-            _ringAt.X = x;
-            _ringAt.Y = y;
-            glowAt.X = c.X - glow / 2;
-            glowAt.Y = c.Y - glow / 2;
-        }
+    }
+
+    private void PlaceRing()
+    {
+        FollowWheel(_wheelPos);
         foreach (var (i, dot) in _pressed) PlacePressed(i, dot);
     }
 
@@ -412,7 +555,7 @@ public sealed class ControllerMap : Grid
             bool on = s.Connected && ((spot.Button != PadButtons.None && (s.Buttons & spot.Button) != 0) || (spot.Analog?.Invoke(s) ?? false));
             if (on && !_pressed.ContainsKey(i))
             {
-                var dot = new Ellipse { Stroke = Forms.Res("AccentHover"), StrokeThickness = 3, Fill = new SolidColorBrush(Color.FromArgb(0x40, 0x78, 0xF0, 0xC8)), IsHitTestVisible = false };
+                var dot = new Ellipse { Stroke = Forms.Res("AccentHover"), StrokeThickness = 3, Fill = new SolidColorBrush(Theme.A(0x40)), IsHitTestVisible = false };
                 _pressed[i] = dot;
                 _overlay.Children.Add(dot);
                 PlacePressed(i, dot);

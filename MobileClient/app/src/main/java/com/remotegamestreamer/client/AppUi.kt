@@ -13,13 +13,17 @@ import android.widget.ArrayAdapter
 import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
+import androidx.compose.ui.graphics.toArgb
 
 /** Shared visual tokens and touch feedback for the native Android screens. */
 object AppUi {
     val background = Color.rgb(8, 12, 18)
     val surface = Color.rgb(20, 30, 41)
     val elevatedSurface = Color.rgb(31, 43, 56)
-    val accent = Color.rgb(120, 240, 200)
+    /** The accent chosen in Settings (the same choices as the PC app). */
+    val accent: Int get() = OmniDeckAccent.current.toArgb()
+    /** Text on the accent: a deep tint of it. */
+    val onAccent: Int get() = AccentTokens.onAccent(OmniDeckAccent.current).toArgb()
     val textPrimary = Color.rgb(243, 246, 249)
     val textSecondary = Color.rgb(170, 181, 195)
 
@@ -35,7 +39,7 @@ object AppUi {
         }
         val rippleColor = if (primary) Color.argb(45, 0, 0, 0) else Color.argb(50, 255, 255, 255)
         button.background = RippleDrawable(ColorStateList.valueOf(rippleColor), base, null)
-        button.setTextColor(if (primary) Color.rgb(6, 35, 25) else textPrimary)
+        button.setTextColor(if (primary) onAccent else textPrimary)
         button.textSize = if (isPhone) 14f else 15f
         button.isAllCaps = false
         val density = button.resources.displayMetrics.density

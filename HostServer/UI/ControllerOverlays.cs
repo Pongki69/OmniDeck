@@ -58,11 +58,11 @@ public sealed class OnScreenKeyboard : Border
         body.Children.Add(actions);
 
         var hints = new WrapPanel { Margin = new Thickness(0, 14, 0, 0) };
-        hints.Children.Add(PadGlyphs.Prompt("A", "Type"));
+        hints.Children.Add(PadGlyphs.Prompt(PadGlyphs.OkToken, "Type"));
         hints.Children.Add(PadGlyphs.Prompt("X", "Delete"));
         hints.Children.Add(PadGlyphs.Prompt("Y", "Space"));
         hints.Children.Add(PadGlyphs.Prompt("Menu", "Done"));
-        hints.Children.Add(PadGlyphs.Prompt("B", "Close"));
+        hints.Children.Add(PadGlyphs.Prompt(PadGlyphs.BackToken, "Close"));
         body.Children.Add(hints);
         Child = body;
         Refresh();

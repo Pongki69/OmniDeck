@@ -11,29 +11,40 @@ namespace RemoteGameStreamer.Host.Library;
 /// <summary>Starts games the way a user would: through their launcher link or by opening the program.</summary>
 public static class GameLauncher
 {
-    public static bool Launch(GameEntry game, out string? problem)
+    /// <summary>
+    /// What starting the game runs: its launcher link, else its launcher program, else the game's own program.
+    /// Null (with <paramref name="problem"/> set) when the file that should be started is missing.
+    /// </summary>
+    public static ProcessStartInfo? StartInfo(GameEntry game, out string? problem)
     {
         problem = null;
+        if (game.LaunchUri != null) return new ProcessStartInfo(game.LaunchUri) { UseShellExecute = true };
+        if (game.LauncherPath != null)
+        {
+            if (File.Exists(game.LauncherPath)) return Program(game.LauncherPath, game.Arguments);
+            problem = $"{game.Name}'s launcher ({Path.GetFileName(game.LauncherPath)}) isn't where OmniDeck expected it. Edit the game to pick it again, or clear it to start the game directly.";
+            return null;
+        }
+        if (game.ExePath != null && File.Exists(game.ExePath)) return Program(game.ExePath, game.Arguments);
+        problem = $"{game.Name} isn't installed where OmniDeck expected it. Edit the game to pick its program again.";
+        return null;
+    }
+
+    private static ProcessStartInfo Program(string path, string? arguments) => new(path, arguments ?? "")
+    {
+        UseShellExecute = true, // lets Windows show its usual admin prompt for games that need it
+        WorkingDirectory = Path.GetDirectoryName(path)!,
+    };
+
+    public static bool Launch(GameEntry game, out string? problem)
+    {
         try
         {
-            if (game.LaunchUri != null)
-            {
-                Process.Start(new ProcessStartInfo(game.LaunchUri) { UseShellExecute = true });
-            }
-            else if (game.ExePath != null && File.Exists(game.ExePath))
-            {
-                Process.Start(new ProcessStartInfo(game.ExePath, game.Arguments ?? "")
-                {
-                    UseShellExecute = true, // lets Windows show its usual admin prompt for games that need it
-                    WorkingDirectory = Path.GetDirectoryName(game.ExePath)!,
-                });
-            }
-            else
-            {
-                problem = $"{game.Name} isn't installed where OmniDeck expected it. Edit the game to pick its program again.";
-                return false;
-            }
-            AppLog.Info($"Launching {game.Name}.");
+            if (StartInfo(game, out problem) is not { } start) return false;
+            Process.Start(start);
+            AppLog.Info(game.LaunchUri == null && game.LauncherPath != null
+                ? $"Launching {game.Name} through {Path.GetFileName(game.LauncherPath)}."
+                : $"Launching {game.Name}.");
             return true;
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
