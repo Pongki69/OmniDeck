@@ -6,8 +6,14 @@ public enum StatsPeriod { Day, Week, Month, Year }
 /// <summary>One game's share of a period: how long its program ran, over how many sessions.</summary>
 public sealed record GameTotal(string GameId, string Name, double Seconds, int Sessions, double Share);
 
-/// <summary>One bar of the chart: an hour of the day, a day of the week or month, or a month of the year.</summary>
-public sealed record StatsBucket(string Label, double Seconds);
+/// <summary>
+/// One bar of the chart: an hour of the day, a day of the week or month, or a month of the year.
+/// <paramref name="Games"/> splits it by game, most played first, so the bar can show who filled it.
+/// </summary>
+public sealed record StatsBucket(string Label, double Seconds, DateTime Start = default, DateTime End = default, IReadOnlyList<GameTotal>? Games = null)
+{
+    public IReadOnlyList<GameTotal> Games { get; init; } = Games ?? Array.Empty<GameTotal>();
+}
 
 /// <summary>Everything the Stats page shows for one period.</summary>
 public sealed record PeriodStats(
@@ -139,7 +145,29 @@ public static class PlayStats
                 for (int m = 0; m < 12; m++) edges.Add((from.AddMonths(m).ToString("MMM"), from.AddMonths(m), from.AddMonths(m + 1)));
                 break;
         }
-        return edges.Select(e => new StatsBucket(e.Label, sessions.Sum(s => SecondsIn(s.Session, e.Start, e.End)))).ToList();
+        return edges.Select(e =>
+        {
+            var games = RankingIn(sessions, e.Start, e.End);
+            return new StatsBucket(e.Label, games.Sum(g => g.Seconds), e.Start, e.End, games);
+        }).ToList();
+    }
+
+    /// <summary>Games ranked by time inside [from, to): what a clicked bar shows beside the chart.</summary>
+    public static List<GameTotal> RankingIn(IReadOnlyCollection<GameSession> sessions, DateTime from, DateTime to)
+    {
+        var totals = new Dictionary<string, (string Name, double Seconds, int Sessions)>();
+        foreach (var (id, name, s) in sessions)
+        {
+            double inside = SecondsIn(s, from, to);
+            if (inside <= 0) continue;
+            var t = totals.GetValueOrDefault(id, (name, 0, 0));
+            totals[id] = (name, t.Seconds + inside, t.Sessions + 1);
+        }
+        double total = totals.Values.Sum(t => t.Seconds);
+        return totals
+            .Select(kv => new GameTotal(kv.Key, kv.Value.Name, kv.Value.Seconds, kv.Value.Sessions, total > 0 ? kv.Value.Seconds / total : 0))
+            .OrderByDescending(g => g.Seconds).ThenBy(g => g.Name, StringComparer.CurrentCultureIgnoreCase)
+            .ToList();
     }
 
     /// <summary>Days in a row, ending today (or yesterday, if today has no play yet), with at least a minute of play.</summary>

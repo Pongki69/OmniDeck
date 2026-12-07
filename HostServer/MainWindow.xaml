@@ -22,13 +22,7 @@
             <DoubleAnimation Storyboard.TargetName="BackdropGlowAShift" Storyboard.TargetProperty="Y" From="20" To="-30" Duration="0:0:17" AutoReverse="True" RepeatBehavior="Forever">
                 <DoubleAnimation.EasingFunction><SineEase EasingMode="EaseInOut" /></DoubleAnimation.EasingFunction>
             </DoubleAnimation>
-            <DoubleAnimation Storyboard.TargetName="BackdropGlowA" Storyboard.TargetProperty="Opacity" From="0.65" To="1" Duration="0:0:9" AutoReverse="True" RepeatBehavior="Forever">
-                <DoubleAnimation.EasingFunction><SineEase EasingMode="EaseInOut" /></DoubleAnimation.EasingFunction>
-            </DoubleAnimation>
             <DoubleAnimation Storyboard.TargetName="BackdropGlowBShift" Storyboard.TargetProperty="X" From="180" To="-220" Duration="0:0:29" AutoReverse="True" RepeatBehavior="Forever">
-                <DoubleAnimation.EasingFunction><SineEase EasingMode="EaseInOut" /></DoubleAnimation.EasingFunction>
-            </DoubleAnimation>
-            <DoubleAnimation Storyboard.TargetName="BackdropGlowB" Storyboard.TargetProperty="Opacity" From="1" To="0.6" Duration="0:0:12" AutoReverse="True" RepeatBehavior="Forever">
                 <DoubleAnimation.EasingFunction><SineEase EasingMode="EaseInOut" /></DoubleAnimation.EasingFunction>
             </DoubleAnimation>
             <RectAnimation Storyboard.TargetName="BackdropWaves" Storyboard.TargetProperty="Viewport" From="0,0,1200,200" To="-1200,0,1200,200" Duration="0:1:0" RepeatBehavior="Forever" />
@@ -283,33 +277,57 @@
                 <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Stretch">
                     <StackPanel x:Name="HeaderStatus" Orientation="Horizontal" VerticalAlignment="Center">
                         <TextBlock x:Name="ActiveGameText" Foreground="{StaticResource Muted}" FontSize="12" Margin="0,0,12,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="260" />
-                        <Border x:Name="StatusPill" Padding="14,0,16,0" MinHeight="38" CornerRadius="19" Margin="0,0,12,0" VerticalAlignment="Center" BorderThickness="1" BorderBrush="{StaticResource Rim}" Background="{StaticResource Card}">
-                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <Ellipse x:Name="StatusDot" Width="8" Height="8" Margin="0,1,10,0" VerticalAlignment="Center" />
-                                <TextBlock x:Name="StatusText" FontSize="13.5" Foreground="{StaticResource TabText}" VerticalAlignment="Center" />
-                            </StackPanel>
-                        </Border>
-                        <!-- Controller badge: shown while a controller is connected; accent while controller mode is on -->
-                        <Border x:Name="PadBadge" Visibility="Collapsed" CornerRadius="13" Padding="9,4,10,5" Margin="0,0,10,0" VerticalAlignment="Center"
-                                Background="{StaticResource CardRaised}" BorderBrush="{StaticResource Rim}" BorderThickness="1">
+                        <!-- The top right keeps to the actions only, with no box around them: Update (mint, only when there is one),
+                             Donate and Quick menu, quiet until hovered. The phone's status lives on Home and Stream, where it's explained. -->
+                        <Border x:Name="TitleTools" Margin="0,0,14,0" VerticalAlignment="Center">
                             <StackPanel Orientation="Horizontal">
-                                <TextBlock x:Name="PadBadgeGlyph" Text="&#xE7FC;" FontFamily="{StaticResource Icons}" FontSize="13" Foreground="{StaticResource Muted}" VerticalAlignment="Center" />
-                                <TextBlock x:Name="PadBadgeText" Text="Controller" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource Muted}" Margin="6,0,7,1" VerticalAlignment="Center" />
-                                <ContentControl x:Name="PadBattery" Focusable="False" VerticalAlignment="Center" />
+                                <Border x:Name="StatusPill" Visibility="Collapsed" Padding="12,0,14,0" MinHeight="34" Background="Transparent" VerticalAlignment="Center">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Ellipse x:Name="StatusDot" Width="8" Height="8" Margin="0,1,10,0" VerticalAlignment="Center" />
+                                        <TextBlock x:Name="StatusText" FontSize="13" Foreground="{StaticResource TabText}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Border>
+                                <!-- Controller badge: shown while a controller is connected; accent while controller mode is on -->
+                                <Border x:Name="PadBadge" Visibility="Collapsed" CornerRadius="8" Padding="9,4,10,5" Margin="0,0,6,0" VerticalAlignment="Center"
+                                        Background="{StaticResource CardRaised}" BorderBrush="{StaticResource Rim}" BorderThickness="1">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock x:Name="PadBadgeGlyph" Text="&#xE7FC;" FontFamily="{StaticResource Icons}" FontSize="13" Foreground="{StaticResource Muted}" VerticalAlignment="Center" />
+                                        <TextBlock x:Name="PadBadgeText" Text="Controller" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource Muted}" Margin="6,0,7,1" VerticalAlignment="Center" />
+                                        <ContentControl x:Name="PadBattery" Focusable="False" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Border>
+                                <Button x:Name="UpdateButton" Style="{StaticResource BarAccent}" Visibility="Collapsed" WindowChrome.IsHitTestVisibleInChrome="True" Click="OnInstallUpdate" Margin="0,0,6,0" VerticalAlignment="Center" />
+                                <Button x:Name="DonateButton" Style="{StaticResource BarButton}" WindowChrome.IsHitTestVisibleInChrome="True" Click="OnDonate" Margin="0,0,2,0" VerticalAlignment="Center"
+                                        ToolTip="Buy me a coffee: support OmniDeck" AutomationProperties.Name="Donate">
+                                    <StackPanel Orientation="Horizontal">
+                                        <Path Data="{StaticResource CoffeeGeometry}" Stroke="{StaticResource Warning}" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                              Stretch="Uniform" Width="16" Height="16" VerticalAlignment="Center" />
+                                        <TextBlock x:Name="DonateLabel" Text="Donate" Margin="8,0,0,0" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
+                                <Button x:Name="QuickMenuButton" Style="{StaticResource BarButton}" WindowChrome.IsHitTestVisibleInChrome="True" Click="OnOpenQuickMenu" VerticalAlignment="Center" Margin="0,0,4,0"
+                                        ToolTip="Quick menu (Y on a controller, the Xbox button, or Ctrl+G)" AutomationProperties.Name="Quick menu">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="&#xE700;" FontFamily="{StaticResource Icons}" FontSize="14" Foreground="{StaticResource AccentText}" Margin="0,1,0,0" VerticalAlignment="Center" />
+                                        <TextBlock x:Name="QuickMenuLabel" Text="Quick menu" Margin="8,0,0,0" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
+                                <!-- Who's signed in: the Google profile picture (or an initial), a person outline when signed out.
+                                     Opens the account settings. -->
+                                <Button x:Name="AccountButton" Style="{StaticResource BarButton}" Padding="5,0" WindowChrome.IsHitTestVisibleInChrome="True" Click="OnAccountClick"
+                                        VerticalAlignment="Center" AutomationProperties.Name="Account">
+                                    <Grid Width="30" Height="30">
+                                        <Ellipse x:Name="AccountBack" Fill="{StaticResource CardRaised}" Stroke="{StaticResource Rim}" StrokeThickness="1" />
+                                        <TextBlock x:Name="AccountGlyph" Text="&#xE77B;" FontFamily="{StaticResource Icons}" FontSize="14" Foreground="{StaticResource Muted}"
+                                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                        <TextBlock x:Name="AccountInitial" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource AccentText}" Visibility="Collapsed"
+                                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                        <Ellipse x:Name="AccountPhoto" Visibility="Collapsed" />
+                                        <Ellipse x:Name="AccountRing" Stroke="{StaticResource AccentB59}" StrokeThickness="1.5" Visibility="Collapsed" />
+                                    </Grid>
+                                </Button>
                             </StackPanel>
                         </Border>
-                        <!-- One badge for the version: it turns into the update button when a newer one is ready. -->
-                        <Border x:Name="BrandVersion" Margin="0,0,14,0" VerticalAlignment="Center">
-                            <TextBlock x:Name="BrandVersionText" Foreground="{StaticResource Dim}" FontSize="12" />
-                        </Border>
-                        <Button x:Name="UpdateButton" Style="{StaticResource TitlePill}" Visibility="Collapsed" WindowChrome.IsHitTestVisibleInChrome="True" Click="OnInstallUpdate" Margin="0,0,10,0" VerticalAlignment="Center" />
-                        <Button x:Name="QuickMenuButton" Style="{StaticResource TitlePill}" WindowChrome.IsHitTestVisibleInChrome="True" Click="OnOpenQuickMenu" Margin="0,0,14,0" VerticalAlignment="Center"
-                                ToolTip="Quick menu (Y on a controller, the Xbox button, or Ctrl+G)" AutomationProperties.Name="Quick menu">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="&#xE700;" FontFamily="{StaticResource Icons}" FontSize="14" Margin="0,1,9,0" VerticalAlignment="Center" />
-                                <TextBlock x:Name="QuickMenuLabel" Text="Quick menu" VerticalAlignment="Center" />
-                            </StackPanel>
-                        </Button>
                     </StackPanel>
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Top">
                         <Button x:Name="FullscreenButton" Style="{StaticResource WindowButton}" FontSize="12" Content="&#xE740;"
@@ -375,7 +393,7 @@
                                             <DockPanel>
                                                 <TextBlock DockPanel.Dock="Right" Style="{StaticResource CopyGlyph}" VerticalAlignment="Bottom" Margin="10,0,0,8" />
                                                 <StackPanel>
-                                                    <TextBlock Text="PAIRING PIN" Foreground="{StaticResource AccentText}" FontSize="11" FontWeight="Bold" />
+                                                    <TextBlock x:Name="PinLabel" Text="PAIRING PIN" Foreground="{StaticResource AccentText}" FontSize="11" FontWeight="Bold" />
                                                     <TextBlock x:Name="PinText" Text="------" Foreground="{StaticResource Text}" FontFamily="{StaticResource Mono}" FontSize="40" FontWeight="Bold" Margin="0,6,0,0" />
                                                 </StackPanel>
                                             </DockPanel>
@@ -552,11 +570,15 @@
                 </Grid>
 
                 <!-- Button prompts for what has focus (keyboard hints without a controller), always on show like a console's -->
-                <Border x:Name="ShortcutBar" Grid.Row="1" BorderBrush="{StaticResource Rim}" BorderThickness="0,1,0,0" Height="56" ClipToBounds="True">
+                <Border x:Name="ShortcutBar" Grid.Row="1" BorderBrush="{StaticResource Rim}" BorderThickness="0,1,0,0" Height="56" ClipToBounds="True" SizeChanged="OnShortcutBarSized">
                     <DockPanel Margin="28,0,28,0">
                         <!-- Which input the prompts are for: Xbox controller or keyboard & mouse (switches by itself). -->
+                        <!-- The version, bottom right (the title bar shows "Update to …" instead when a newer one is ready). -->
+                        <Border x:Name="BrandVersion" DockPanel.Dock="Right" Margin="18,0,0,0" Padding="0,0,0,1" VerticalAlignment="Center">
+                            <TextBlock x:Name="BrandVersionText" Foreground="{StaticResource Dim}" FontSize="12" />
+                        </Border>
                         <StackPanel x:Name="ShortcutCaption" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                            <StackPanel VerticalAlignment="Center">
+                            <StackPanel x:Name="InputText" VerticalAlignment="Center">
                                 <TextBlock x:Name="InputTitle" Text="Keyboard &amp; mouse" Foreground="{StaticResource Text}" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Right" />
                                 <TextBlock x:Name="InputHint" Text="Press a controller button to switch" Foreground="{StaticResource Muted}" FontSize="12" HorizontalAlignment="Right" Margin="0,1,0,0" />
                             </StackPanel>

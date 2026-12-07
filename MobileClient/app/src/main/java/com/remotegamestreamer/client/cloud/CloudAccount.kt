@@ -2,6 +2,8 @@ package com.remotegamestreamer.client.cloud
 
 import android.app.Activity
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.credentials.GetCredentialRequest
@@ -14,6 +16,7 @@ import com.remotegamestreamer.client.net.SecretBox
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
@@ -22,7 +25,7 @@ import java.time.LocalDate
 import java.time.OffsetDateTime
 
 /** Who is signed in. Never holds a token. */
-data class AccountUser(val uid: String, val email: String, val displayName: String?)
+data class AccountUser(val uid: String, val email: String, val displayName: String?, val photoUrl: String? = null)
 
 class CloudException(message: String) : Exception(message)
 
@@ -34,6 +37,8 @@ class CloudException(message: String) : Exception(message)
  */
 class CloudAccount(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("cloud_account", Context.MODE_PRIVATE)
+    /** The account's Google picture, kept so it shows offline and isn't fetched every time. */
+    private val avatarFile = File(context.applicationContext.filesDir, "avatar.png")
     private var idToken: String? = null
     private var idTokenExpiry = 0L
 
@@ -42,7 +47,7 @@ class CloudAccount(context: Context) {
     val user: AccountUser?
         get() {
             val uid = prefs.getString("uid", null) ?: return null
-            return AccountUser(uid, prefs.getString("email", "").orEmpty(), prefs.getString("name", null))
+            return AccountUser(uid, prefs.getString("email", "").orEmpty(), prefs.getString("name", null), prefs.getString("photo", null))
         }
 
     /** Shows Google's account picker, then signs in to Firebase. */
@@ -56,8 +61,9 @@ class CloudAccount(context: Context) {
         } catch (e: GetCredentialException) {
             throw CloudException("Couldn't sign in with Google. Check the connection and try again.")
         }
-        val googleToken = runCatching { GoogleIdTokenCredential.createFrom(result.credential.data).idToken }
+        val google = runCatching { GoogleIdTokenCredential.createFrom(result.credential.data) }
             .getOrElse { throw CloudException("Google didn't return an account.") }
+        val googleToken = google.idToken
 
         val reply = post(
             "https://identitytoolkit.googleapis.com/v1/accounts:signInWithIdp?key=${BuildConfig.CLOUD_API_KEY}",
@@ -71,16 +77,70 @@ class CloudAccount(context: Context) {
             ?: throw CloudException("This phone can't store the sign-in securely.")
         idToken = reply.getString("idToken")
         idTokenExpiry = System.currentTimeMillis() + (reply.optString("expiresIn", "3600").toLongOrNull() ?: 3600) * 1000 - 300_000
-        val user = AccountUser(reply.getString("localId"), reply.optString("email"), reply.optString("displayName").ifEmpty { null })
-        prefs.edit().putString("uid", user.uid).putString("email", user.email).putString("name", user.displayName).putString("refresh", refresh).apply()
+        val photo = google.profilePictureUri?.toString() ?: reply.optString("photoUrl").ifEmpty { null }
+        val user = AccountUser(reply.getString("localId"), reply.optString("email"), reply.optString("displayName").ifEmpty { null }, photo)
+        prefs.edit().putString("uid", user.uid).putString("email", user.email).putString("name", user.displayName)
+            .putString("photo", photo).putString("refresh", refresh).apply()
+        avatarFile.delete() // a different account may have signed in
         return user
     }
 
     suspend fun signOut(context: Context) {
         prefs.edit().clear().apply()
+        avatarFile.delete()
         idToken = null
         runCatching { CredentialManager.create(context).clearCredentialState(ClearCredentialStateRequest()) }
     }
+
+    /** The saved picture, without going online; null until [avatar] has fetched one. */
+    fun cachedAvatar(): Bitmap? = if (user != null && avatarFile.exists()) BitmapFactory.decodeFile(avatarFile.path) else null
+
+    /**
+     * The signed-in account's Google picture. Kept on the phone and fetched again after a week; when it can't be
+     * fetched (offline, or the account has none) the saved one, or null.
+     */
+    suspend fun avatar(): Bitmap? {
+        if (user == null) return null
+        val fresh = avatarFile.exists() && System.currentTimeMillis() - avatarFile.lastModified() < AvatarMaxAge
+        if (fresh) return cachedAvatar()
+        return try {
+            // Accounts signed in before pictures were kept have no address saved: ask Firebase for it.
+            val url = prefs.getString("photo", null) ?: lookupPhoto()?.also { prefs.edit().putString("photo", it).apply() }
+            if (url != null) download(sized(url))
+            cachedAvatar()
+        } catch (e: CloudException) {
+            cachedAvatar()
+        }
+    }
+
+    private suspend fun lookupPhoto(): String? {
+        val reply = request("https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${BuildConfig.CLOUD_API_KEY}", "POST",
+            JSONObject().put("idToken", token()).toString(), "application/json", null)
+        return reply.optJSONArray("users")?.optJSONObject(0)?.optString("photoUrl")?.ifEmpty { null }
+    }
+
+    private suspend fun download(url: String) = withContext(Dispatchers.IO) {
+        if (!url.startsWith("https://")) return@withContext
+        val c = URL(url).openConnection() as HttpURLConnection
+        try {
+            c.connectTimeout = 15_000
+            c.readTimeout = 20_000
+            if (c.responseCode !in 200..299) return@withContext
+            val bytes = c.inputStream.use { it.readBytes() }
+            if (BitmapFactory.decodeByteArray(bytes, 0, bytes.size) == null) return@withContext // not a picture
+            val tmp = File(avatarFile.path + ".tmp")
+            tmp.writeBytes(bytes)
+            if (!tmp.renameTo(avatarFile)) { avatarFile.delete(); tmp.renameTo(avatarFile) }
+        } catch (e: IOException) {
+            // Offline: the saved picture (if any) stays.
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    /** Google picture addresses end in a size like "=s96-c": ask for one sharp enough for the screen. */
+    private fun sized(url: String) =
+        if (url.contains("googleusercontent.com")) url.replace(Regex("""=s\d+(-c)?$"""), "") + "=s192-c" else url
 
     /** A Firebase ID token, refreshed when under 5 minutes from expiry. */
     private suspend fun token(): String {
@@ -192,6 +252,7 @@ class CloudAccount(context: Context) {
     }
 
     companion object {
+        private const val AvatarMaxAge = 7L * 24 * 60 * 60 * 1000
         fun isConfigured() = BuildConfig.CLOUD_PROJECT_ID.isNotEmpty() && BuildConfig.CLOUD_API_KEY.isNotEmpty() && BuildConfig.CLOUD_WEB_CLIENT_ID.isNotEmpty()
     }
 }

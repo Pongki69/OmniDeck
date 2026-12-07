@@ -110,6 +110,7 @@ public partial class MainWindow : Window
         _stats.OpenGameRequested += OnStatsOpenGame;
         SettingsHost.Content = _settings;
         _home.OpenLibraryRequested += game => { ShowPage(NavLibrary); if (game != null) _library.ShowDetail(game); };
+        _home.ShowInLibraryRequested += game => { ShowPage(NavLibrary); if (game != null) _library.SelectGame(game); };
         _home.OpenStreamRequested += () => ShowPage(NavStream);
         _library.OpenStreamRequested += () => ShowPage(NavStream);
         _library.GameLaunched += OnGameLaunched;
@@ -126,7 +127,11 @@ public partial class MainWindow : Window
         _app.Library.Changed += () => Dispatcher.BeginInvoke(BuildRecent);
         _app.Tracker.GameRunningChanged += (_, _) => Dispatcher.BeginInvoke(BuildRecent);
         BuildRecent();
+        // The phone's mouse and keyboard stay as they were last set (a --mouse start still turns them on).
+        if (_app.Settings.Current.PhoneMouseKeyboard && !_engine.RemoteInputAllowed) _engine.RemoteInputAllowed = true;
+        _engine.ExclusiveInput = _app.Settings.Current.ExclusiveInput;
         _engine.StatusChanged += OnStatus;
+        _app.Settings.Saved += OnSettingsSaved; // a password set or removed swaps the PIN card at once
         _engine.StatsUpdated += OnStats;
         _engine.HealthUpdated += OnHealth;
         _engine.RemoteInputChanged += OnRemoteInputChanged;
@@ -175,6 +180,11 @@ public partial class MainWindow : Window
             SetFullscreen(_app.Settings.Current.Fullscreen, remember: false);
             ApplyResponsiveLayout();
             Dispatcher.BeginInvoke(() => MoveTabIndicator(animate: false), DispatcherPriority.Loaded);
+            ShowAccount();
+            _app.Cloud.StatusChanged += () => Dispatcher.BeginInvoke(() =>
+            {
+                if (_app.Cloud.Account?.Current?.Uid != _avatarFor || _avatarFor == null) ShowAccount();
+            });
             // The backdrop drifts only while OmniDeck is the window in front: a game or another app never pays for it.
             var motion = (System.Windows.Media.Animation.Storyboard)FindResource("BackdropMotion");
             motion.Begin(this, isControllable: true);
@@ -183,6 +193,12 @@ public partial class MainWindow : Window
             Deactivated += (_, _) => motion.Pause(this);
         };
         SizeChanged += (_, _) => ApplyResponsiveLayout();
+        // The toolbar changes width on its own too ("Update to …" appears, the status changes): check the fit again.
+        TitleTools.SizeChanged += (_, e) =>
+        {
+            if (!_fittingTools && Math.Abs(e.NewSize.Width - e.PreviousSize.Width) > 0.5)
+                Dispatcher.BeginInvoke(FitTitleTools, System.Windows.Threading.DispatcherPriority.Loaded);
+        };
         TabStrip.SizeChanged += (_, _) => MoveTabIndicator(animate: false); // text tabs became icons, or the reverse
         PreviewKeyDown += OnWindowPreviewKeyDown;
         KeyDown += OnWindowKeyDown;
@@ -258,7 +274,7 @@ public partial class MainWindow : Window
             : width >= MediumBreakpoint ? ShellMode.Medium
             : width >= NarrowBreakpoint ? ShellMode.Compact
             : ShellMode.Narrow;
-        if (mode == _mode) return;
+        if (mode == _mode) { FitTitleTools(); return; }
         _mode = mode;
 
         bool wide = mode == ShellMode.Wide, iconTabs = mode is ShellMode.Compact or ShellMode.Narrow, narrow = mode == ShellMode.Narrow;
@@ -270,9 +286,6 @@ public partial class MainWindow : Window
         BrandText.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
         BrandPanel.Margin = new Thickness(narrow ? 16 : 28, 0, narrow ? 14 : 28, 0);
         ActiveGameText.Visibility = wide ? Visibility.Visible : Visibility.Collapsed;
-        BrandVersion.Visibility = wide && UpdateButton.Visibility != Visibility.Visible ? Visibility.Visible : Visibility.Collapsed;
-        StatusText.Visibility = iconTabs ? Visibility.Collapsed : Visibility.Visible;
-        QuickMenuLabel.Visibility = mode is ShellMode.Wide or ShellMode.Medium ? Visibility.Visible : Visibility.Collapsed;
         ShortcutCaption.Visibility = iconTabs ? Visibility.Collapsed : Visibility.Visible;
         Workspace.Margin = narrow ? new Thickness(16, 14, 16, 0) : new Thickness(28, 20, 28, 0);
         ShortcutBar.Padding = new Thickness(narrow ? -12 : 0, 0, narrow ? -12 : 0, 0);
@@ -286,6 +299,38 @@ public partial class MainWindow : Window
         _performance.SetCompact(iconTabs);
         _stats.SetCompact(iconTabs);
         _settings.SetCompact(iconTabs);
+        FitTitleTools();
+    }
+
+    /// <summary>
+    /// The breakpoints are a guess at what fits; this checks. While the toolbar at the top right would run into the
+    /// tabs, its labels step aside one at a time (Donate, then Quick menu, then the status text), leaving their icons.
+    /// </summary>
+    private bool _fittingTools;
+
+    private void FitTitleTools()
+    {
+        if (_fittingTools) return;
+        _fittingTools = true;
+        try { FitTitleToolsNow(); UpdateLayout(); }
+        finally { _fittingTools = false; }
+    }
+
+    private void FitTitleToolsNow()
+    {
+        bool labels = _mode is ShellMode.Wide or ShellMode.Medium;
+        var steps = new FrameworkElement[] { DonateLabel, QuickMenuLabel, StatusText };
+        DonateLabel.Visibility = QuickMenuLabel.Visibility = labels ? Visibility.Visible : Visibility.Collapsed;
+        StatusText.Visibility = _mode is ShellMode.Compact or ShellMode.Narrow ? Visibility.Collapsed : Visibility.Visible;
+        foreach (var label in steps)
+        {
+            UpdateLayout();
+            if (!TabStrip.IsVisible || !TitleTools.IsVisible) return;
+            double tabsEnd = TabStrip.TranslatePoint(new Point(TabStrip.ActualWidth, 0), this).X;
+            double toolsStart = TitleTools.TranslatePoint(new Point(0, 0), this).X;
+            if (tabsEnd + 16 <= toolsStart) return;
+            label.Visibility = Visibility.Collapsed;
+        }
     }
 
     /// <summary>Wide: the pairing card beside the live stream cards. Narrower: one column.</summary>
@@ -547,9 +592,14 @@ public partial class MainWindow : Window
             CyclePage(Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) ? -1 : 1);
             e.Handled = true;
         }
-        else if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control && LibraryHost.Visibility != Visibility.Visible)
+        // Library search and "add a game" from anywhere in the window, whatever has focus (or nothing does,
+        // as after a file dialog): Ctrl+F and Ctrl+N.
+        else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key is Key.F or Key.N && !QuickLayer.IsVisible && !OverlayLayer.IsVisible)
         {
-            ShowPage(NavLibrary); // the library page itself focuses search on Ctrl+F
+            if (LibraryHost.Visibility != Visibility.Visible) ShowPage(NavLibrary);
+            var key = e.Key;
+            Dispatcher.BeginInvoke(() => { if (key == Key.F) _library.FocusSearch(); else _library.ShowAddTools(); }, DispatcherPriority.Loaded);
+            e.Handled = true;
         }
     }
 
@@ -599,8 +649,8 @@ public partial class MainWindow : Window
         _settings.RefreshIfShown();
     });
 
-    /// <summary>The phone's performance overlay and playback: the PC follows the phone (the phone always wins).</summary>
-    private void OnPhoneOptions(bool overlay, bool smooth) => Dispatcher.BeginInvoke(() =>
+    /// <summary>The PC's performance overlay and the phone's playback, as set on the phone (the phone always wins).</summary>
+    private void OnPhoneOptions(bool? overlay, bool smooth) => Dispatcher.BeginInvoke(() =>
     {
         var s = _app.Settings.Current;
         bool changed = false;
@@ -609,12 +659,12 @@ public partial class MainWindow : Window
             r.SmoothPlayback = smooth;
             changed = true;
         }
-        if (s.TelemetryOverlay != overlay)
+        if (overlay is bool on && s.TelemetryOverlay != on)
         {
-            s.TelemetryOverlay = overlay;
+            s.TelemetryOverlay = on;
             changed = true;
             ApplyAppOptions();
-            Toast.Show(overlay ? "Matched your phone: performance overlay on" : "Matched your phone: performance overlay off");
+            Toast.Show(on ? "Set from your phone: PC performance overlay on" : "Set from your phone: PC performance overlay off");
         }
         if (!changed) return;
         _app.Settings.Save();
@@ -756,6 +806,7 @@ public partial class MainWindow : Window
         Toast.Requested -= OnToastRequested;
         if (SecureDesktop.SecureDesktopClient.Current is { } secureDesktop) secureDesktop.Changed -= OnSecureDesktopChanged;
         _engine.StatusChanged -= OnStatus;
+        _app.Settings.Saved -= OnSettingsSaved;
         _engine.StatsUpdated -= OnStats;
         _engine.HealthUpdated -= OnHealth;
         _engine.RemoteInputChanged -= OnRemoteInputChanged;
@@ -909,6 +960,7 @@ public partial class MainWindow : Window
     // ---------------- Stream status ----------------
 
     private void OnStatus(HostStatus status) => Dispatcher.BeginInvoke(() => ShowStatus(status));
+    private void OnSettingsSaved() => OnStatus(_engine.Status);
 
     private static void SetDot(Metric m, Tone tone) => m.Dot!.Fill = tone == Tone.Neutral ? Forms.Res("Dim") : Forms.Colors(tone).Edge;
 
@@ -957,10 +1009,14 @@ public partial class MainWindow : Window
         var addresses = s.Addresses ?? Array.Empty<PcAddress>();
         _address = serving && addresses.Count > 0 ? addresses[0].Ip : null;
         _vpnAddress = serving ? addresses.Skip(1).FirstOrDefault(a => a.IsVpn)?.Ip : null;
-        _pin = serving ? s.Pin : null;
+        // With an access password only the password opens this PC (like RustDesk), so there's no PIN to show.
+        bool passwordOnly = _app.Settings.Current.AccessPasswordKey != null;
+        _pin = serving && !passwordOnly ? s.Pin : null;
 
         AddressText.Text = _address ?? "—";
-        PinText.Text = FormatPin(_pin);
+        PinText.Text = passwordOnly ? "Password" : FormatPin(_pin);
+        PinLabel.Text = passwordOnly ? "SIGN IN WITH" : "PAIRING PIN";
+        PinButton.ToolTip = passwordOnly ? "This PC has a password: phones sign in with it (Settings › Network)" : "Copy PIN";
         AddressButton.IsEnabled = PinButton.IsEnabled = serving;
         ConnectTitle.Text = s.State switch
         {
@@ -970,7 +1026,7 @@ public partial class MainWindow : Window
             _ => "The server is stopped.",
         };
         var pairing = new PairingInfo(_address, _vpnAddress, FormatPin(_pin), serving, s.State == HostState.Streaming, label,
-            Network.PcAccess.Format(_app.Settings.Current.DeviceId));
+            Network.PcAccess.Format(_app.Settings.Current.DeviceId), passwordOnly);
         _home.ShowPairing(pairing);
         _library.ShowPairing(pairing);
         _quickMenu?.ShowStatus(s);
@@ -1088,7 +1144,7 @@ public partial class MainWindow : Window
             {
                 UpdateButton.Content = $"Update to {_update.Version}";
                 UpdateButton.Visibility = Visibility.Visible;
-                BrandVersion.Visibility = Visibility.Collapsed; // one badge: the version becomes the update button
+
                 UpdateButton.ToolTip = $"You have {BrandVersionText.Text}. Install {_update.Version} and restart.";
                 AppLog.Info($"OmniDeck {_update.Version} is available.");
             }
@@ -1189,6 +1245,73 @@ public partial class MainWindow : Window
             return;
         }
         WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+    }
+
+    private void OnDonate(object sender, RoutedEventArgs e) => ShowDonate();
+
+    // ---------------- Account picture ----------------
+
+    private string? _avatarFor;
+
+    /// <summary>
+    /// The title bar's account button: the Google profile picture with a mint ring when signed in (the first letter
+    /// of the name until the picture arrives), a plain person outline when signed out.
+    /// </summary>
+    private async void ShowAccount()
+    {
+        var user = _app.Cloud.Account?.Current;
+        AccountButton.Visibility = _app.Cloud.Configured ? Visibility.Visible : Visibility.Collapsed;
+        AccountButton.ToolTip = user == null ? "Not signed in. Sign in with Google to save your play stats"
+            : $"Signed in as {(string.IsNullOrWhiteSpace(user.DisplayName) ? user.Email : $"{user.DisplayName} ({user.Email})")}";
+        bool signedIn = user != null;
+        AccountGlyph.Visibility = signedIn ? Visibility.Collapsed : Visibility.Visible;
+        AccountRing.Visibility = signedIn ? Visibility.Visible : Visibility.Collapsed;
+        AccountBack.Fill = Forms.Res(signedIn ? "AccentContainer" : "CardRaised");
+        string name = user?.DisplayName is { Length: > 0 } n ? n : user?.Email ?? "";
+        AccountInitial.Text = name.Length > 0 ? char.ToUpperInvariant(name[0]).ToString() : "";
+        if (user == null)
+        {
+            _avatarFor = null;
+            AccountPhoto.Visibility = AccountInitial.Visibility = Visibility.Collapsed;
+            return;
+        }
+        if (_avatarFor == user.Uid && AccountPhoto.Visibility == Visibility.Visible) return;
+        _avatarFor = user.Uid;
+        AccountInitial.Visibility = Visibility.Visible;
+        AccountPhoto.Visibility = Visibility.Collapsed;
+        string? file = _app.Cloud.Account is { } account ? await account.AvatarFileAsync(CancellationToken.None) : null;
+        if (file == null || _avatarFor != user.Uid) return;
+        try
+        {
+            var image = new System.Windows.Media.Imaging.BitmapImage();
+            image.BeginInit();
+            image.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad; // don't keep the file open
+            image.CreateOptions = System.Windows.Media.Imaging.BitmapCreateOptions.IgnoreImageCache;
+            image.DecodePixelWidth = 96;
+            image.UriSource = new Uri(file);
+            image.EndInit();
+            image.Freeze();
+            AccountPhoto.Fill = new ImageBrush(image) { Stretch = Stretch.UniformToFill };
+            AccountPhoto.Visibility = Visibility.Visible;
+            AccountInitial.Visibility = Visibility.Collapsed;
+        }
+        catch (Exception ex) when (ex is IOException or NotSupportedException or UriFormatException)
+        {
+            AppLog.Info($"The account picture couldn't be shown: {ex.Message}");
+        }
+    }
+
+    private void OnAccountClick(object sender, RoutedEventArgs e)
+    {
+        ShowPage(NavSettings);
+        _settings.ShowCategory(SettingsCategory.System);
+    }
+
+    /// <summary>The donation sheet, as a modal over the app (the page dims behind it).</summary>
+    public void ShowDonate()
+    {
+        var sheet = new DonateSheet(CloseOverlay);
+        ShowOverlay(sheet, sheet.CloseButton);
     }
 
     private void OnToggleFullscreen(object sender, RoutedEventArgs e)

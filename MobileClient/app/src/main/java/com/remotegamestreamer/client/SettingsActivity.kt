@@ -14,6 +14,11 @@ import com.remotegamestreamer.client.update.Updater
  * leaving the app from here ends the stream, the same as leaving it from the stream itself.
  */
 class SettingsActivity : ComponentActivity() {
+    companion object {
+        /** Open straight on the Account & stats page (the account picture on the main screen). */
+        const val EXTRA_OPEN_ACCOUNT = "open_account"
+    }
+
     private var liveSession = false
     /** True while the layout editor is opened from here, so stopping is not leaving the app. */
     private var openedEditor = false
@@ -39,6 +44,7 @@ class SettingsActivity : ComponentActivity() {
                         startActivity(Intent(this, LayoutEditorActivity::class.java).putExtra(LayoutEditorActivity.EXTRA_LIVE_SESSION, liveSession))
                     },
                     onCheckUpdates = { updater.check(quiet = false) },
+                    openAccount = intent.getBooleanExtra(EXTRA_OPEN_ACCOUNT, false),
                     liveNote = if (liveSession) "Your game keeps streaming. Changes apply when you go back; video changes ask to reconnect." else null,
                 )
             }

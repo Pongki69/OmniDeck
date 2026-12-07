@@ -655,6 +655,25 @@ public partial class MainWindow
             }
             _promptsForPad = pad;
         }
+        Dispatcher.BeginInvoke(FitShortcutBar, System.Windows.Threading.DispatcherPriority.Loaded);
+    }
+
+    private void OnShortcutBarSized(object sender, SizeChangedEventArgs e) => FitShortcutBar();
+
+    /// <summary>
+    /// When the prompts need the room, the input caption keeps only its icon, so the two never run into each other.
+    /// </summary>
+    private void FitShortcutBar()
+    {
+        if (ShortcutBar.Child is not FrameworkElement dock || dock.ActualWidth <= 0) return;
+        InputText.Visibility = Visibility.Visible;
+        var infinite = new Size(double.PositiveInfinity, double.PositiveInfinity);
+        ShortcutPanel.Measure(infinite);
+        ShortcutCaption.Measure(infinite);
+        double caption = ShortcutCaption.Visibility == Visibility.Visible ? ShortcutCaption.DesiredSize.Width : 0;
+        double version = BrandVersion.Visibility == Visibility.Visible ? BrandVersion.ActualWidth + 18 : 0;
+        bool roomy = ShortcutPanel.DesiredSize.Width + caption + version + 16 <= dock.ActualWidth;
+        InputText.Visibility = roomy ? Visibility.Visible : Visibility.Collapsed;
     }
 
     /// <summary>What clicking a keyboard prompt does: the same as pressing the key, so the bar doubles as a toolbar.</summary>

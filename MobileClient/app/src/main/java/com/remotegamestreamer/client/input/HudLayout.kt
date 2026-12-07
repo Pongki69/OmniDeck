@@ -72,6 +72,8 @@ class Placement(
     var opacity: Int = 100,
     /** Folder launchers only: close the folder after one of its controls is tapped. */
     var autoCollapse: Boolean = true,
+    /** Folder launchers only: which way the folder opens, one of HudLayout.OPEN_*. */
+    var openDirection: Int = 0,
 )
 
 /** The player's arrangement of the controls. Contains no Android types, so it can be unit tested. */
@@ -214,6 +216,7 @@ class HudLayout {
             shape = 0
             opacity = 100
             autoCollapse = true
+            openDirection = OPEN_AUTO
         }
         return true
     }
@@ -233,6 +236,7 @@ class HudLayout {
                 imageUri = source.imageUri; inMore = source.inMore; drawerId = source.drawerId; customLabel = source.customLabel
                 iconPreset = source.iconPreset; customSvg = source.customSvg; anchorLocked = source.anchorLocked
                 color = source.color; shape = source.shape; opacity = source.opacity; autoCollapse = source.autoCollapse
+                openDirection = source.openDirection
             }
         }
     }
@@ -255,6 +259,7 @@ class HudLayout {
                 shape = 0
                 opacity = 100
                 autoCollapse = true
+                openDirection = OPEN_AUTO
             }
         }
     }
@@ -275,7 +280,7 @@ class HudLayout {
         val label = p.customLabel?.let { Base64.getUrlEncoder().withoutPadding().encodeToString(it.toByteArray(Charsets.UTF_8)) }.orEmpty()
         val svg = p.customSvg?.let { Base64.getUrlEncoder().withoutPadding().encodeToString(it.toByteArray(Charsets.UTF_8)) }.orEmpty()
         val drawer = p.drawerId?.let { Base64.getUrlEncoder().withoutPadding().encodeToString(it.toByteArray(Charsets.UTF_8)) }.orEmpty()
-        "$id,${p.fx},${p.fy},${p.scale},${if (p.visible) 1 else 0},$image,${if (p.inMore || p.drawerId != null) 1 else 0},${p.color},${p.shape},${p.opacity},$label,${p.iconPreset.take(24)},$svg,${if (p.anchorLocked) 1 else 0},$drawer,${if (p.autoCollapse) 1 else 0}"
+        "$id,${p.fx},${p.fy},${p.scale},${if (p.visible) 1 else 0},$image,${if (p.inMore || p.drawerId != null) 1 else 0},${p.color},${p.shape},${p.opacity},$label,${p.iconPreset.take(24)},$svg,${if (p.anchorLocked) 1 else 0},$drawer,${if (p.autoCollapse) 1 else 0},${p.openDirection}"
     }
 
     companion object {
@@ -287,6 +292,12 @@ class HudLayout {
         const val MAIN = "main"
         const val HIDDEN = "hidden"
         const val MAX_NAME = 18
+        /** Folder open directions: away from the nearest screen edges, or one way. */
+        const val OPEN_AUTO = 0
+        const val OPEN_UP = 1
+        const val OPEN_DOWN = 2
+        const val OPEN_LEFT = 3
+        const val OPEN_RIGHT = 4
         private val KEEP_VISIBLE = setOf("hud", "edit")
         val ICON_PRESETS = setOf("default", "more", "drawer", "folder", "eye", "gamepad", "keyboard", "back", "camera", "target", "star", "mouse", "edit", "guide", "sens")
 
@@ -303,7 +314,7 @@ class HudLayout {
             val layout = HudLayout()
             for (entry in text.orEmpty().split(';')) {
                 val f = entry.split(',')
-                if (f.size !in 5..16 || f[0] !in layout.placements) continue
+                if (f.size !in 5..17 || f[0] !in layout.placements) continue
                 val x = f[1].toFloatOrNull() ?: continue
                 val y = f[2].toFloatOrNull() ?: continue
                 val scale = f[3].toFloatOrNull() ?: continue
@@ -346,6 +357,7 @@ class HudLayout {
                     layout.placement(f[0]).drawerId = "more"
                 }
                 if (f.size >= 16) layout.placement(f[0]).autoCollapse = f[15] != "0"
+                if (f.size >= 17) layout.placement(f[0]).openDirection = (f[16].toIntOrNull() ?: OPEN_AUTO).coerceIn(OPEN_AUTO, OPEN_RIGHT)
             }
             return layout
         }

@@ -92,8 +92,11 @@ class ProtocolTest {
         assertEquals("4F440E0133ABC81C0201", Protocol.buildPrefs(0x1CC8AB33, 2, true).toHex())
         assertEquals("4F440E0133ABC81C0300", Protocol.buildPrefs(0x1CC8AB33, 3, false).toHex())
         // With the overlay and playback the PC copies: same bytes as the PC's test.
-        assertEquals("4F440E0133ABC81C030E", Protocol.buildPrefs(0x1CC8AB33, 3, false, overlay = true, smoothPlayback = true).toHex())
-        assertEquals("4F440E0133ABC81C0305", Protocol.buildPrefs(0x1CC8AB33, 3, true, overlay = false, smoothPlayback = false).toHex())
+        // The phone's overlay and the PC's are separate (0x10); 0x40 sets the PC's, 0x20 turns it on.
+        assertEquals("4F440E0133ABC81C031E", Protocol.buildPrefs(0x1CC8AB33, 3, false, overlay = true, smoothPlayback = true).toHex())
+        assertEquals("4F440E0133ABC81C0315", Protocol.buildPrefs(0x1CC8AB33, 3, true, overlay = false, smoothPlayback = false).toHex())
+        assertEquals("4F440E0133ABC81C037E", Protocol.buildPrefs(0x1CC8AB33, 3, false, overlay = true, smoothPlayback = true, pcOverlay = true).toHex())
+        assertEquals("4F440E0133ABC81C035E", Protocol.buildPrefs(0x1CC8AB33, 3, false, overlay = true, smoothPlayback = true, pcOverlay = false).toHex())
         assertEquals(5, Protocol.parsePrefsReply(hex("4F440F010500"), 6))
         assertEquals(null, Protocol.parsePrefsReply(hex("4F440D010500"), 6))
         assertEquals(null, Protocol.parsePrefsReply(hex("4F440F01050000"), 7))
@@ -193,6 +196,20 @@ class CryptoTest {
             "4F440901" + clientPublic.toHex() + "93C932B6D50F8C6C0EC2981ECBA93CAEFAED192B466707D1CC174731D1EC65846BDBC60C",
             Protocol.buildSecureHello(clientPublic, keys().helloKey, hello).toHex(),
         )
+    }
+
+    @Test
+    fun customResolutionRidesInTheHelloExtra() {
+        val plain = Protocol.StreamRequest(1080, 60, 30, Protocol.VIDEO_HEVC_10, true)
+        assertEquals(null, Protocol.buildHelloExtra(plain))
+        val extra = Protocol.buildHelloExtra(plain.copy(customWidth = 2560, customHeight = 1080))!!
+        assertEquals(Protocol.HELLO_EXTRA_SIZE, extra.size)
+        assertEquals("000A3804", extra.toHex().take(8)) // 2560, 1080 little-endian
+        val hello = ByteArray(20)
+        assertEquals(113, Protocol.buildSecureHello(ByteArray(65), ByteArray(16), hello, extra = extra).size)
+        assertEquals(145, Protocol.buildSecureHello(ByteArray(65), ByteArray(16), hello, ByteArray(32), extra).size)
+        assertEquals(Protocol.VIDEO_HEVC, Protocol.baseCodec(Protocol.VIDEO_HEVC_10))
+        assertEquals(Protocol.VIDEO_AV1, Protocol.baseCodec(Protocol.VIDEO_AV1_10))
     }
 
     @Test
@@ -410,6 +427,7 @@ class HudLayoutTest {
         val folder = l.createDrawer("Utility", "star")!!
         l.renameDrawer(folder, "Menus")
         l.placement(folder).autoCollapse = false
+        l.placement(folder).openDirection = HudLayout.OPEN_LEFT
         l.setDestination("sens", folder)
 
         val loaded = HudLayout.parse(l.serialize())
@@ -418,6 +436,12 @@ class HudLayoutTest {
         assertFalse(loaded.placement(folder).autoCollapse)
         assertEquals(folder, loaded.destination("sens"))
         assertTrue(loaded.placement("more").autoCollapse)
+        assertEquals(HudLayout.OPEN_LEFT, loaded.placement(folder).openDirection)
+        assertEquals(HudLayout.OPEN_AUTO, loaded.placement("more").openDirection)
+        // Layouts saved before the direction existed (16 fields) still load.
+        val old = l.serialize().split(';').joinToString(";") { it.substringBeforeLast(',') }
+        assertEquals(HudLayout.OPEN_AUTO, HudLayout.parse(old).placement(folder).openDirection)
+        assertEquals("Menus", HudLayout.parse(old).drawerName(folder))
     }
 
     @Test

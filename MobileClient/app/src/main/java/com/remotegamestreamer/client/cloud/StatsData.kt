@@ -104,14 +104,18 @@ object StatsJson {
     }
 
     /**
-     * Combines two lists: the same game (same PC and id, or the same name) becomes one entry with the
-     * larger totals and every session once. Importing a file twice, or mixing account totals with a
-     * file, never counts anything twice.
+     * Combines two lists: the same game on the same PC (same PC and id, or the same name where a PC isn't
+     * known) becomes one entry with the larger totals and every session once. Importing a file twice, or
+     * mixing account totals with a file, never counts anything twice. The same game on two PCs stays two
+     * entries: [byGame] adds them up for showing.
      */
     fun merge(base: List<StatsGame>, extra: List<StatsGame>): List<StatsGame> {
         val out = base.toMutableList()
         for (g in extra) {
-            val i = out.indexOfFirst { (it.id == g.id && it.pcId == g.pcId && g.id.isNotEmpty()) || it.name.equals(g.name, ignoreCase = true) }
+            val i = out.indexOfFirst {
+                (it.id == g.id && it.pcId == g.pcId && g.id.isNotEmpty()) ||
+                    (it.name.equals(g.name, ignoreCase = true) && (it.pcId == null || g.pcId == null || it.pcId == g.pcId))
+            }
             if (i < 0) { out += g; continue }
             val a = out[i]
             val sessions = when {
@@ -131,6 +135,27 @@ object StatsJson {
         }
         return out.sortedByDescending { it.seconds }
     }
+
+    /**
+     * One entry per game for showing: the same game played on several PCs signed in to one account adds
+     * up (playtime, sessions), with the PCs' names together.
+     */
+    fun byGame(games: List<StatsGame>): List<StatsGame> =
+        games.groupBy { it.name.lowercase() }.values.map { same ->
+            if (same.size == 1) same[0] else same.reduce { a, g ->
+                a.copy(
+                    pcId = if (a.pcId == g.pcId) a.pcId else null,
+                    pcName = listOfNotNull(a.pcName, g.pcName).distinct().joinToString(" + ").ifEmpty { null },
+                    playtimeSeconds = a.playtimeSeconds + g.playtimeSeconds,
+                    runSeconds = a.runSeconds + g.runSeconds,
+                    sessionCount = a.sessionCount + g.sessionCount,
+                    lastPlayed = listOfNotNull(a.lastPlayed, g.lastPlayed).maxByOrNull { sessionKey(it) },
+                    sessions = if (a.sessions == null && g.sessions == null) null
+                        else ((a.sessions ?: emptyList()) + (g.sessions ?: emptyList())).sortedBy { sessionKey(it.start) },
+                    icon = a.icon ?: g.icon,
+                )
+            }
+        }.sortedByDescending { it.seconds }
 
     /** A session's start as whole epoch seconds, so the PC's and the phone's spellings of a time compare equal. */
     private fun sessionKey(time: String): Long =

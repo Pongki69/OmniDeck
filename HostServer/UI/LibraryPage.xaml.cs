@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
@@ -6,6 +7,8 @@ using System.Windows.Media;
 using System.Windows.Media.Animation;
 using Microsoft.Win32;
 using RemoteGameStreamer.Host.Library;
+using RemoteGameStreamer.Host.Network;
+using RemoteGameStreamer.Host.Settings;
 
 namespace RemoteGameStreamer.Host.UI;
 
@@ -72,6 +75,7 @@ public partial class LibraryPage : UserControl
         PadGlyphs.PadOnly(HeroPlayGlyph); // the "A" shows only while a controller is in use
         PadGlyphs.PadOnly(PlayGlyph);
         PlayGlyph.Content = PadGlyphs.LiveChip(true, OnAccentGlyph);
+        HeroCard.SizeChanged += (_, e) => { if (Math.Abs(e.PreviousSize.Height - e.NewSize.Height) > 1 || Math.Abs(e.PreviousSize.Width - e.NewSize.Width) > 1) ScaleHeroText(); };
         HeroCover.SizeChanged += (_, e) =>
         {
             if (Math.Abs(e.PreviousSize.Width - e.NewSize.Width) > 1 || Math.Abs(e.PreviousSize.Height - e.NewSize.Height) > 1) ShowHero();
@@ -80,22 +84,11 @@ public partial class LibraryPage : UserControl
         _app.Tracker.GameRunningChanged += (_, _) => Dispatcher.BeginInvoke(Refresh);
         Loaded += (_, _) =>
         {
+            ApplyScrollMode();
             Refresh();
             if (_app.Library.Snapshot().Count == 0) _ = ScanAsync(quiet: true); // first run: find games straight away
         };
-        PreviewKeyDown += (_, e) =>
-        {
-            if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control)
-            {
-                FocusSearch();
-                e.Handled = true;
-            }
-            else if (e.Key == Key.N && Keyboard.Modifiers == ModifierKeys.Control)
-            {
-                ShowAddTools();
-                e.Handled = true;
-            }
-        };
+        // Ctrl+F and Ctrl+N are handled by the window, so they work wherever focus is (even after a file dialog).
     }
 
     /// <summary>The game the grid has selected, if any.</summary>
@@ -126,8 +119,12 @@ public partial class LibraryPage : UserControl
     {
         if (compact == _compact) return;
         _compact = compact;
+        ApplyScrollMode();
+        ScaleHeroText();
         if (_detailOpen && Selected is { } open) ShowTrailer(open); // the trailer only fits in wide windows
         HeroColumn.Width = compact ? new GridLength(1, GridUnitType.Star) : new GridLength(3.4, GridUnitType.Star);
+        PosterColumn.Width = new GridLength(8.6, GridUnitType.Star);
+        if (!compact) Dispatcher.BeginInvoke(FitPosterColumn, System.Windows.Threading.DispatcherPriority.Loaded);
         HeroGap.Width = new GridLength(compact ? 0 : 26);
         Grid.SetColumnSpan(HeroCard, compact ? 3 : 1);
         Grid.SetRow(GridArea, compact ? 1 : 0);
@@ -159,7 +156,7 @@ public partial class LibraryPage : UserControl
     {
         _streaming = p.Streaming;
         QuickPairAddress.Text = p.Address ?? "Server not running";
-        QuickPairPin.Text = p.Pin;
+        QuickPairPin.Text = p.PasswordOnly ? "Password" : p.Pin;
         StripTitle.Text = p.Streaming ? "Streaming to your phone" : "Take your library with you";
         StripText.Text = p.Streaming ? "Start a game and it plays on your phone." : p.Serving ? "Connect your phone to start streaming." : "Start the server on the Stream page to connect your phone.";
         ShowConnectLabels();
@@ -180,10 +177,14 @@ public partial class LibraryPage : UserControl
         var games = all.Where(g => !g.Hidden);
         if (search.Length > 0) games = games.Where(g => g.Name.Contains(search, StringComparison.OrdinalIgnoreCase));
 
-        games = FavoritesTab.IsChecked == true ? games.Where(g => g.Favorite).OrderBy(g => g.Name)
-            : RecentTab.IsChecked == true ? games.Where(g => g.LastPlayed != null).OrderByDescending(g => g.LastPlayed).Take(RecentCount)
-            : InstalledTab.IsChecked == true ? games.Where(g => g.Installed).OrderBy(g => g.Name)
-            : games.OrderByDescending(g => g.Favorite).ThenBy(g => g.Name);
+        var sort = _app.Settings.Current.LibrarySort;
+        bool recent = RecentTab.IsChecked == true;
+        games = FavoritesTab.IsChecked == true ? Sorted(games.Where(g => g.Favorite), sort)
+            : recent ? games.Where(g => g.LastPlayed != null).OrderByDescending(g => g.LastPlayed).Take(RecentCount)
+            : InstalledTab.IsChecked == true ? Sorted(games.Where(g => g.Installed), sort)
+            : Sorted(games, sort);
+        SortText.Text = SortLabel(sort);
+        SortButton.Visibility = recent ? Visibility.Collapsed : Visibility.Visible; // that tab is always newest first
 
         var tiles = games.Select(g =>
         {
@@ -207,7 +208,7 @@ public partial class LibraryPage : UserControl
 
         string? keep = _selectedId;
         bool listHadFocus = GameList.IsKeyboardFocusWithin;
-        GameList.ItemsSource = tiles;
+        GameList.ItemsSource = new ObservableCollection<GameTile>(tiles);
         GameList.SelectedItem = tiles.FirstOrDefault(t => t.Id == keep) ?? tiles.FirstOrDefault();
         if (listHadFocus) FocusList();
 
@@ -262,28 +263,138 @@ public partial class LibraryPage : UserControl
     {
         var g = Selected;
         HeroPlay.IsEnabled = g != null && !_app.Tracker.IsRunning(g.Id);
+        HeroDetails.Visibility = g != null ? Visibility.Visible : Visibility.Collapsed;
+        HeroFacts.Visibility = g != null ? Visibility.Visible : Visibility.Collapsed;
+        HeroExtra.Visibility = g != null && !_compact ? Visibility.Visible : Visibility.Collapsed;
+        if (g != null) ShowHeroExtra(g);
         if (g == null)
         {
             HeroCaption.Text = "WELCOME TO OMNIDECK";
             HeroTitle.Text = "Your games, one shelf.";
+            ScaleHeroText();
             HeroMeta.Text = "Scan for games or add one to get started.";
             HeroCover.Background = null;
+            HeroArt.Visibility = Visibility.Hidden;
             HeroPlayText.Text = "Play on PC";
             return;
         }
         bool running = _app.Tracker.IsRunning(g.Id);
         HeroCaption.Text = running ? "PLAYING NOW" : g.LastPlayed == null ? "READY FOR YOUR NEXT ADVENTURE" : "JUMP BACK IN";
         HeroTitle.Text = g.Name;
-        HeroMeta.Text = MetaLine(g);
+        ScaleHeroText();
+        HeroMeta.Text = g.Installed || g.LaunchUri != null ? "Installed and ready to play" : "Not installed on this PC";
+        HeroPlaytime.Text = g.PlaytimeSeconds > 0 ? g.PlaytimeText : "None yet";
+        HeroLastPlayed.Text = running ? "Now" : g.LastPlayed != null ? g.LastPlayedText : "Never";
+        HeroSource.Text = SourceText(g.Source);
         HeroPlayText.Text = running ? "Running" : "Play on PC";
         double w = HeroCover.ActualWidth, h = HeroCover.ActualHeight;
-        HeroCover.Background = w > 0 && h > 0 ? CoverImages.Brush(g.CoverPath, g.BannerFraming, w / h, baseWidth: 900) : null;
+        HeroCover.Background = w > 0 && h > 0 ? CoverImages.Brush(g.CoverPath, g.BannerFraming, w / h, baseWidth: 400) : null;
+        // Art only where there's room for it to read as a picture (wide windows, enough height).
+        // Hidden (not collapsed) keeps its size, so a resize still re-frames it.
+        HeroArt.Visibility = HeroCover.Background != null && !_compact && h >= 110 ? Visibility.Visible : Visibility.Hidden;
     }
 
-    private static string MetaLine(GameEntry g)
+    /// <summary>
+    /// The hero's name grows with the room it has: 40 px in a small window, up to 68 on a tall screen, so a big
+    /// display shows the chosen game boldly instead of a small title over empty space. Up to two lines.
+    /// </summary>
+    private void ScaleHeroText()
     {
-        string played = g.PlaytimeSeconds > 0 ? $"{g.PlaytimeText} played · {g.LastPlayedText}" : "Not played yet";
-        return $"{played} · {SourceText(g.Source)}";
+        double height = _compact ? 0 : HeroCard.ActualHeight;
+        double size = Math.Round(Math.Clamp(height / 14, 40, 68));
+        // Always one line: a long name steps down in size until it fits the hero's width (to 24 px; past that it trims).
+        double width = HeroText.ActualWidth;
+        if (width > 0 && !string.IsNullOrEmpty(HeroTitle.Text))
+        {
+            var text = new FormattedText(HeroTitle.Text, System.Globalization.CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,
+                new Typeface(HeroTitle.FontFamily, HeroTitle.FontStyle, HeroTitle.FontWeight, HeroTitle.FontStretch), 100, Brushes.White,
+                VisualTreeHelper.GetDpi(this).PixelsPerDip);
+            double fits = Math.Floor((width - 4) * 100 / text.WidthIncludingTrailingWhitespace);
+            size = Math.Max(24, Math.Min(size, fits));
+        }
+        HeroTitle.FontSize = size;
+        HeroTitle.LineHeight = Math.Round(size * 1.15);
+        HeroTitle.Margin = new Thickness(0, size >= 56 ? 14 : 12, 0, 0);
+        HeroMeta.FontSize = size >= 56 ? 16.5 : 14;
+        HeroMeta.Margin = new Thickness(0, size >= 56 ? 16 : 14, 0, 0);
+        HeroCaption.FontSize = size >= 56 ? 13 : 11.5;
+    }
+
+    /// <summary>The hero's middle: a bar for each of the last seven days of play, then the game's details.</summary>
+    private void ShowHeroExtra(GameEntry g)
+    {
+        var today = DateTime.Today;
+        var days = new double[7];
+        foreach (var s in g.Sessions)
+        {
+            int ago = (today - s.Start.Date).Days;
+            if (ago is >= 0 and < 7) days[6 - ago] += s.ActiveSeconds > 0 ? s.ActiveSeconds : s.RunTime;
+        }
+        double total = days.Sum(), most = Math.Max(days.Max(), 1);
+        HeroWeekTotal.Text = total > 0 ? GameEntry.FormatPlaytime((long)total) : "No play this week";
+        HeroWeekTotal.Foreground = Forms.Res(total > 0 ? "Text" : "Muted");
+        HeroWeekBars.Children.Clear();
+        for (int i = 0; i < 7; i++)
+        {
+            var day = today.AddDays(i - 6);
+            bool isToday = i == 6;
+            double h = days[i] > 0 ? Math.Max(8, 46 * days[i] / most) : 4;
+            var bar = new Border
+            {
+                Height = h, Width = 16, CornerRadius = new CornerRadius(4), VerticalAlignment = VerticalAlignment.Bottom, HorizontalAlignment = HorizontalAlignment.Center,
+                Background = Forms.Res(days[i] > 0 ? "Accent" : "Rim"), Opacity = days[i] > 0 && !isToday ? 0.75 : 1,
+                ToolTip = $"{day:dddd}: {(days[i] > 0 ? GameEntry.FormatPlaytime((long)days[i]) : "no play")}",
+            };
+            var column = new StackPanel();
+            column.Children.Add(new Grid { Height = 46, Children = { bar } });
+            column.Children.Add(new TextBlock
+            {
+                Text = isToday ? "Today" : day.ToString("ddd"), FontSize = 10.5, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 6, 0, 0),
+                Foreground = Forms.Res(isToday ? "AccentText" : "Dim"), FontWeight = isToday ? FontWeights.SemiBold : FontWeights.Normal,
+            });
+            HeroWeekBars.Children.Add(column);
+        }
+
+        HeroAboutRows.Children.Clear();
+        AboutRow("Stream profile", ProfileSummary(g.Profile));
+        if (!string.IsNullOrWhiteSpace(g.Developer)) AboutRow("Developer", g.Developer!);
+        AboutRow("Sessions", g.Sessions.Count switch { 0 => "None yet", 1 => "1 session", var n => $"{n} sessions" });
+        AboutRow("Added", g.Added.ToString("MMM d, yyyy"));
+        string? folder = g.InstallDir ?? (g.ExePath != null ? Path.GetDirectoryName(g.ExePath) : null);
+        if (!string.IsNullOrWhiteSpace(folder)) AboutRow("Folder", folder!, last: true);
+        else if (HeroAboutRows.Children.Count > 0 && HeroAboutRows.Children[^1] is Border lastRow) lastRow.BorderThickness = new Thickness(0);
+    }
+
+    private void AboutRow(string label, string value, bool last = false)
+    {
+        var text = new TextBlock
+        {
+            Text = value, Foreground = Forms.Res("Text"), FontSize = 13, TextTrimming = TextTrimming.CharacterEllipsis, TextAlignment = TextAlignment.Right,
+            ToolTip = value, Margin = new Thickness(16, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center,
+        };
+        var row = new DockPanel();
+        var caption = new TextBlock { Text = label, Foreground = Forms.Res("Muted"), FontSize = 13, VerticalAlignment = VerticalAlignment.Center };
+        DockPanel.SetDock(caption, Dock.Left);
+        row.Children.Add(caption);
+        row.Children.Add(text);
+        HeroAboutRows.Children.Add(new Border
+        {
+            BorderBrush = Forms.Res("Rim"), BorderThickness = new Thickness(0, 0, 0, last ? 0 : 1), Padding = new Thickness(0, 9, 0, 9), Child = row,
+        });
+    }
+
+    /// <summary>"1080p · 60 fps · 50 Mbps", or how the stream is decided when the game has no settings of its own.</summary>
+    private static string ProfileSummary(StreamProfile p)
+    {
+        if (p.IsEmpty) return "Global settings";
+        var parts = new List<string>();
+        if (p.MaxHeight is int h) parts.Add(h >= 2160 ? "Native" : $"{h}p");
+        if (p.Fps is int fps) parts.Add($"{fps} fps");
+        if (p.BitrateMbps is int mbps) parts.Add($"{mbps} Mbps");
+        if (p.Codec is { } codec) parts.Add(codec switch { VideoCodec.Hevc => "HEVC", VideoCodec.Av1 => "AV1", _ => "H.264" });
+        if (p.Playback is PlaybackMode.Smooth) parts.Add("Smooth");
+        else if (p.Playback is PlaybackMode.LowestLatency) parts.Add("Low latency");
+        return parts.Count > 0 ? string.Join(" · ", parts) : "Custom";
     }
 
     private static string SourceTag(GameSource source) => source switch
@@ -339,15 +450,23 @@ public partial class LibraryPage : UserControl
     {
         if (_detailOpen) CloseDetail(refocus: false);
         ShowTools();
-        Dispatcher.BeginInvoke(() => SpatialFocus.Focus(AddGameButton), System.Windows.Threading.DispatcherPriority.Input);
+        // Focus once the row has its place, so the focus ring is drawn where the button is (not where it was).
+        Dispatcher.BeginInvoke(() =>
+        {
+            ToolsRow.UpdateLayout();
+            SpatialFocus.Focus(AddGameButton);
+        }, System.Windows.Threading.DispatcherPriority.Loaded);
     }
 
-    /// <summary>Search and the add buttons stay out of sight, as in the mockup, until they're asked for.</summary>
+    /// <summary>
+    /// Search and the add buttons stay out of sight, as in the mockup, until they're asked for. They fade in
+    /// where they will stay: sliding them in made the focus ring land in the wrong place, then jump.
+    /// </summary>
     private void ShowTools()
     {
         if (ToolsRow.Visibility == Visibility.Visible) return;
         ToolsRow.Visibility = Visibility.Visible;
-        Motion.Enter(ToolsRow, rise: 10, durationMs: 240);
+        ToolsRow.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(200)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
     }
 
     /// <summary>Tucks the tools away again once focus leaves them, unless a search is still filtering the games.</summary>
@@ -362,15 +481,178 @@ public partial class LibraryPage : UserControl
 
     private void OnSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        string? before = _selectedId;
         if (GameList.SelectedItem is GameTile t) _selectedId = t.Id;
         ShowHero();
+        if (before != null && before != _selectedId) AnimateHero();
     }
 
-    /// <summary>The poster grid sits in the page's scroller: pass the wheel up to it.</summary>
+    /// <summary>The hero's text slides in softly when another game is chosen.</summary>
+    private void AnimateHero()
+    {
+        if (!Motion.Enabled) return;
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        HeroText.BeginAnimation(OpacityProperty, new DoubleAnimation(0.25, 1, TimeSpan.FromMilliseconds(260)) { EasingFunction = ease });
+        HeroShift.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(-10, 0, TimeSpan.FromMilliseconds(320)) { EasingFunction = ease });
+    }
+
+    // ---------------- Scrolling the poster grid ----------------
+
+    private const double TileSpacing = 18; // the AdaptiveTilePanel's Spacing in LibraryPage.xaml
+    /// <summary>The grid's top and bottom padding, where posters fade out as they scroll past (LibraryPage.xaml).</summary>
+    private const double EdgeFade = 26;
+    /// <summary>Rows of posters always on show, whole, in wide windows.</summary>
+    private const int RowsInView = 2;
+
+    private AdaptiveTilePanel? TilePanel => FindChild<AdaptiveTilePanel>(GameList);
+
+    private static T? FindChild<T>(DependencyObject root) where T : DependencyObject
+    {
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T found) return found;
+            if (FindChild<T>(child) is { } deeper) return deeper;
+        }
+        return null;
+    }
+
+    private void OnGridSizeChanged(object sender, SizeChangedEventArgs e) => FitRows();
+
+    /// <summary>Wide windows: posters sized so exactly two whole rows show, never one cut off at the bottom.</summary>
+    private void FitRows()
+    {
+        if (TilePanel is not { } panel) return;
+        bool fit = !_compact && GameList.ActualHeight > 0;
+        panel.FitRows = fit ? RowsInView : 0;
+        panel.FitHeight = fit ? Math.Max(0, GameList.ActualHeight - 2 * EdgeFade) : 0;
+        if (fit) Dispatcher.BeginInvoke(FitPosterColumn, System.Windows.Threading.DispatcherPriority.Loaded);
+        // Keep a whole row at the top after a resize.
+        if (fit && GridScroller is { } sv && sv.VerticalOffset > 0)
+            Dispatcher.BeginInvoke(() => sv.ScrollToVerticalOffset(Math.Round(sv.VerticalOffset / RowStep()) * RowStep()), System.Windows.Threading.DispatcherPriority.Loaded);
+    }
+
+    private ScrollViewer? GridScroller => SmoothScroll.Find(GameList);
+
+    private AdaptiveTilePanel? _watchedPanel;
+
+    /// <summary>
+    /// Wide windows: the poster column takes just the width its two rows of posters need, so they reach the right
+    /// edge with no empty band beside them; the hero gets the rest. Bounded, so neither side gets too narrow.
+    /// </summary>
+    private void FitPosterColumn()
+    {
+        if (TilePanel is not { } panel) return;
+        if (_watchedPanel != panel)
+        {
+            if (_watchedPanel != null) _watchedPanel.IdealWidthChanged -= FitPosterColumn;
+            panel.IdealWidthChanged += FitPosterColumn;
+            _watchedPanel = panel;
+        }
+        double room = Body.ActualWidth - HeroGap.ActualWidth;
+        if (_compact || room <= 0 || panel.IdealWidth <= 0 || TilePanel is not { FitRows: > 0 }) return;
+        // The list reaches 14 px past each side of its column (room for the lift); its scrollbar takes 10 inside.
+        double want = panel.IdealWidth - 28 + 10;
+        double width = Math.Clamp(Math.Round(want), room * 0.58, room * 0.76);
+        // A few pixels either way isn't worth a relayout (and could start a back-and-forth).
+        if (PosterColumn.Width.IsAbsolute && Math.Abs(PosterColumn.Width.Value - width) < 4) return;
+        HeroColumn.Width = new GridLength(1, GridUnitType.Star);
+        PosterColumn.Width = new GridLength(width);
+    }
+
+    /// <summary>
+    /// Wide windows: the hero stays put and the posters scroll on their own, in the space beside it, down to
+    /// the shortcut bar. Narrow ones stack everything, so the whole page scrolls as before.
+    /// </summary>
+    private void ApplyScrollMode()
+    {
+        bool own = !_compact;
+        BrowseScroll.VerticalScrollBarVisibility = own ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto;
+        if (own) BrowseScroll.ScrollToVerticalOffset(0);
+        BrowseView.RowDefinitions[2].Height = own ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
+        Body.RowDefinitions[0].Height = own ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
+        ScrollViewer.SetVerticalScrollBarVisibility(GameList, own ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled);
+        // The strip's way to the Stream page is the hero's Connect button here, so the posters get its room.
+        PairStrip.Visibility = own ? Visibility.Collapsed : Visibility.Visible;
+        FitRows();
+        if (!own && GridScroller is { } sv)
+        {
+            SmoothScroll.Stop(sv);
+            sv.ScrollToVerticalOffset(0);
+        }
+        UpdateEdgeFade();
+    }
+
+    /// <summary>The height of one poster row, gap included: the unit a wheel notch moves.</summary>
+    private double RowStep()
+    {
+        var first = GameList.Items.Count > 0 ? GameList.ItemContainerGenerator.ContainerFromIndex(0) as FrameworkElement : null;
+        return first is { ActualHeight: > 0 } ? first.ActualHeight + TileSpacing : 300;
+    }
+
+    /// <summary>
+    /// Mouse wheel: each notch glides exactly one row, so a row of posters always lines up at the top.
+    /// Touchpads send small steps and scroll freely, as Windows does everywhere else. Narrow windows hand
+    /// the wheel to the page.
+    /// </summary>
     private void OnListWheel(object sender, MouseWheelEventArgs e)
     {
         e.Handled = true;
-        BrowseScroll.ScrollToVerticalOffset(BrowseScroll.VerticalOffset - e.Delta);
+        if (_compact || GridScroller is not { } sv)
+        {
+            BrowseScroll.ScrollToVerticalOffset(BrowseScroll.VerticalOffset - e.Delta);
+            return;
+        }
+        if (e.Delta % Mouse.MouseWheelDeltaForOneLine != 0)
+        {
+            SmoothScroll.Stop(sv);
+            sv.ScrollToVerticalOffset(sv.VerticalOffset - e.Delta);
+            return;
+        }
+        double row = RowStep();
+        int notches = -e.Delta / Mouse.MouseWheelDeltaForOneLine;
+        double from = Math.Round(SmoothScroll.Target(sv) / row) * row; // keep to row boundaries, even mid-glide
+        SmoothScroll.To(sv, from + notches * row);
+    }
+
+    /// <summary>Keyboard and controller moves: glide just far enough to show the chosen poster's whole row.</summary>
+    private void OnTileBringIntoView(object sender, RequestBringIntoViewEventArgs e)
+    {
+        if (_compact || sender is not ListBoxItem item || GridScroller is not { } sv || sv.ScrollableHeight <= 0) return;
+        // Before the grid has its final size the positions are wrong; don't glide anywhere on them.
+        if (!item.IsLoaded || item.ActualHeight <= 0 || TilePanel is not { FitRows: > 0 }) { e.Handled = true; return; }
+        e.Handled = true;
+        double top = item.TransformToAncestor(sv).Transform(new Point(0, 0)).Y + sv.VerticalOffset;
+        double bottom = top + item.ActualHeight;
+        double view = sv.ViewportHeight;
+        double target = SmoothScroll.Target(sv);
+        // Whole rows: the chosen poster's row lands just inside the faded edge, like a wheel notch.
+        if (top - EdgeFade < target - 0.5) SmoothScroll.To(sv, top - EdgeFade);
+        else if (bottom + EdgeFade > target + view + 0.5) SmoothScroll.To(sv, bottom + EdgeFade - view);
+    }
+
+    private void OnGridScrolled(object sender, ScrollChangedEventArgs e)
+    {
+        UpdateEdgeFade();
+    }
+
+    /// <summary>Posters fade out softly at the top and bottom edges only while there's more to scroll to that way.</summary>
+    private void UpdateEdgeFade()
+    {
+        if (_compact || GridScroller is not { } sv || sv.ScrollableHeight <= 0 || GameList.ActualHeight <= 0)
+        {
+            GameList.OpacityMask = null;
+            return;
+        }
+        double fade = Math.Min(0.2, EdgeFade * 1.4 / GameList.ActualHeight);
+        bool above = sv.VerticalOffset > 1, below = sv.VerticalOffset < sv.ScrollableHeight - 1;
+        GameList.OpacityMask = new LinearGradientBrush(new GradientStopCollection
+        {
+            new(above ? Colors.Transparent : Colors.Black, 0),
+            new(Colors.Black, above ? fade : 0),
+            new(Colors.Black, below ? 1 - fade : 1),
+            new(below ? Colors.Transparent : Colors.Black, 1),
+        }, 90);
     }
 
     private void OnFilterChanged(object sender, RoutedEventArgs e)
@@ -471,17 +753,209 @@ public partial class LibraryPage : UserControl
         }
     }
 
-    private void OnListClick(object sender, MouseButtonEventArgs e)
+    // ---------------- Sorting and arranging ----------------
+
+    private static readonly StringComparer NameOrder = StringComparer.CurrentCultureIgnoreCase;
+
+    private static IEnumerable<GameEntry> Sorted(IEnumerable<GameEntry> games, LibrarySort sort) => sort switch
     {
-        if (FromStar(e.OriginalSource)) return;
-        if (e.ClickCount == 1 && e.OriginalSource is DependencyObject d && ItemsControl.ContainerFromElement(GameList, d) is ListBoxItem item && item.IsSelected && item.IsKeyboardFocusWithin)
-            OpenSelected(); // a second click on the chosen poster opens its page
+        LibrarySort.NameDescending => games.OrderByDescending(g => g.Name, NameOrder),
+        LibrarySort.RecentlyPlayed => games.OrderByDescending(g => g.LastPlayed ?? DateTime.MinValue).ThenBy(g => g.Name, NameOrder),
+        LibrarySort.MostPlayed => games.OrderByDescending(g => g.PlaytimeSeconds).ThenBy(g => g.Name, NameOrder),
+        LibrarySort.RecentlyAdded => games.OrderByDescending(g => g.Added).ThenBy(g => g.Name, NameOrder),
+        LibrarySort.Custom => games.OrderBy(g => g.SortIndex ?? int.MaxValue).ThenBy(g => g.Name, NameOrder),
+        _ => games.OrderBy(g => g.Name, NameOrder),
+    };
+
+    private static string SortLabel(LibrarySort sort) => sort switch
+    {
+        LibrarySort.NameDescending => "Name Z–A",
+        LibrarySort.RecentlyPlayed => "Recently played",
+        LibrarySort.MostPlayed => "Most played",
+        LibrarySort.RecentlyAdded => "Recently added",
+        LibrarySort.Custom => "Custom order",
+        _ => "Name A–Z",
+    };
+
+    private static readonly (LibrarySort Sort, string Glyph)[] SortChoices =
+    {
+        (LibrarySort.NameAscending, "\uE8CB"), (LibrarySort.NameDescending, "\uE8CB"), (LibrarySort.RecentlyPlayed, "\uE81C"),
+        (LibrarySort.MostPlayed, "\uE9D2"), (LibrarySort.RecentlyAdded, "\uE710"), (LibrarySort.Custom, "\uE759"),
+    };
+
+    /// <summary>The sort menu: each order on a row, a tick on the current one, and a note that dragging arranges.</summary>
+    private void OnSortClick(object sender, RoutedEventArgs e)
+    {
+        var current = _app.Settings.Current.LibrarySort;
+        SortOptions.Children.Clear();
+        Button? focus = null;
+        foreach (var (sort, glyph) in SortChoices)
+        {
+            bool on = sort == current;
+            var row = new Grid { Width = 206 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(26) });
+            row.ColumnDefinitions.Add(new ColumnDefinition());
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.Children.Add(new TextBlock { Text = glyph, FontFamily = (FontFamily)FindResource("Icons"), FontSize = 12.5, Foreground = Forms.Res(on ? "AccentText" : "Muted"), VerticalAlignment = VerticalAlignment.Center });
+            var label = new TextBlock { Text = SortLabel(sort), Foreground = Forms.Res(on ? "Text" : "TabText"), FontWeight = on ? FontWeights.SemiBold : FontWeights.Normal, VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetColumn(label, 1);
+            row.Children.Add(label);
+            if (on)
+            {
+                var tick = new TextBlock { Text = "\uE73E", FontFamily = (FontFamily)FindResource("Icons"), FontSize = 12, Foreground = Forms.Res("AccentText"), VerticalAlignment = VerticalAlignment.Center };
+                Grid.SetColumn(tick, 2);
+                row.Children.Add(tick);
+            }
+            var button = new Button { Style = Forms.StyleOf("BarButton"), Content = row, Padding = new Thickness(10, 0, 10, 0), MinHeight = 38, HorizontalAlignment = HorizontalAlignment.Stretch };
+            System.Windows.Automation.AutomationProperties.SetName(button, SortLabel(sort));
+            var choice = sort;
+            button.Click += (_, _) => ChooseSort(choice);
+            SortOptions.Children.Add(button);
+            if (on) focus = button;
+        }
+        SortOptions.Children.Add(new Border { Height = 1, Background = Forms.Res("Rim"), Margin = new Thickness(8, 6, 8, 6) });
+        SortOptions.Children.Add(new TextBlock
+        {
+            Text = "Tip: drag a poster to put your games in your own order.", Foreground = Forms.Res("Dim"), FontSize = 11.5,
+            TextWrapping = TextWrapping.Wrap, MaxWidth = 210, Margin = new Thickness(10, 0, 10, 6),
+        });
+        SortOptions.PreviewKeyDown -= OnSortKeys;
+        SortOptions.PreviewKeyDown += OnSortKeys;
+        SortPopup.IsOpen = true;
+        Dispatcher.BeginInvoke(() => (focus ?? SortOptions.Children.OfType<Button>().First()).Focus(), System.Windows.Threading.DispatcherPriority.Loaded);
     }
 
-    private void OnListDoubleClick(object sender, MouseButtonEventArgs e)
+    private void OnSortKeys(object sender, KeyEventArgs e)
     {
-        if (FromStar(e.OriginalSource)) return;
-        if (e.OriginalSource is DependencyObject d && ItemsControl.ContainerFromElement(GameList, d) is ListBoxItem) LaunchSelected();
+        if (e.Key != Key.Escape) return;
+        e.Handled = true;
+        SortPopup.IsOpen = false;
+    }
+
+    private void OnSortPopupClosed(object? sender, EventArgs e)
+    {
+        if (SortOptions.IsKeyboardFocusWithin || Keyboard.FocusedElement == null) SortButton.Focus();
+    }
+
+    private void ChooseSort(LibrarySort sort)
+    {
+        SortPopup.IsOpen = false;
+        if (_app.Settings.Current.LibrarySort == sort) return;
+        _app.Settings.Current.LibrarySort = sort;
+        _app.Settings.Save();
+        Refresh();
+        if (GridScroller is { } sv) SmoothScroll.To(sv, 0);
+        if (GameList.Items.Count > 0) GameList.SelectedIndex = 0;
+    }
+
+    // Drag a poster onto another to arrange them; the others make room as it passes. Dropping saves the order
+    // as "Custom order". Only in All games with no search, where every game is on show.
+    private Point _dragFrom;
+    private ListBoxItem? _dragItem;
+    private GameTile? _dragging;
+    private bool _arranged;
+    private DateTime _lastDragScroll;
+
+    private bool CanArrange => AllTab.IsChecked == true && SearchBox.Text.Trim().Length == 0 && GameList.ItemsSource is ObservableCollection<GameTile> { Count: > 1 };
+
+    private void OnListMouseMove(object sender, MouseEventArgs e)
+    {
+        if (e.LeftButton != MouseButtonState.Pressed || _dragItem == null || _dragging != null) return;
+        var moved = e.GetPosition(GameList) - _dragFrom;
+        if (Math.Abs(moved.X) < 10 && Math.Abs(moved.Y) < 10) return;
+        var item = _dragItem;
+        _dragItem = null;
+        if (!CanArrange || item.DataContext is not GameTile tile)
+        {
+            if (!CanArrange) Toast.Show("Show All games, with no search, to arrange posters");
+            return;
+        }
+        _pressedSelected = null; // a drag is not a click
+        _dragging = tile;
+        _arranged = false;
+        GameList.SelectedItem = tile;
+        FadeDragged();
+        try { DragDrop.DoDragDrop(item, new DataObject(typeof(GameTile), tile), DragDropEffects.Move); }
+        finally
+        {
+            _dragging = null;
+            foreach (var each in GameList.Items)
+                if (GameList.ItemContainerGenerator.ContainerFromItem(each) is UIElement box) box.Opacity = 1;
+            if (_arranged && GameList.ItemsSource is ObservableCollection<GameTile> list)
+            {
+                _app.Settings.Current.LibrarySort = LibrarySort.Custom;
+                _app.Settings.Save();
+                _app.Library.Reorder(list.Select(t => t.Id).ToList()); // saves, and the page refreshes in the new order
+                Toast.Show("Saved your custom order");
+            }
+        }
+    }
+
+    private void FadeDragged()
+    {
+        if (_dragging != null && GameList.ItemContainerGenerator.ContainerFromItem(_dragging) is UIElement box) box.Opacity = 0.5;
+    }
+
+    private void OnListDragOver(object sender, DragEventArgs e)
+    {
+        e.Handled = true;
+        if (_dragging == null || GameList.ItemsSource is not ObservableCollection<GameTile> list)
+        {
+            e.Effects = DragDropEffects.None;
+            return;
+        }
+        e.Effects = DragDropEffects.Move;
+        if (e.OriginalSource is DependencyObject d && ItemsControl.ContainerFromElement(GameList, d) is ListBoxItem { DataContext: GameTile over } && over != _dragging)
+        {
+            int from = list.IndexOf(_dragging), to = list.IndexOf(over);
+            if (from >= 0 && to >= 0)
+            {
+                list.Move(from, to);
+                _arranged = true;
+                GameList.SelectedItem = _dragging;
+                Dispatcher.BeginInvoke(FadeDragged, System.Windows.Threading.DispatcherPriority.Loaded);
+            }
+        }
+        // Near the top or bottom edge: glide a row that way, so a poster can travel past the two rows on show.
+        if (GridScroller is { } sv && (DateTime.Now - _lastDragScroll).TotalMilliseconds > 550)
+        {
+            double y = e.GetPosition(GameList).Y;
+            int step = y < 70 ? -1 : y > GameList.ActualHeight - 70 ? 1 : 0;
+            if (step != 0)
+            {
+                _lastDragScroll = DateTime.Now;
+                SmoothScroll.To(sv, Math.Round(SmoothScroll.Target(sv) / RowStep()) * RowStep() + step * RowStep());
+            }
+        }
+    }
+
+    private void OnListDrop(object sender, DragEventArgs e) => e.Handled = true;
+
+    private ListBoxItem? _pressedSelected;
+
+    /// <summary>
+    /// One click chooses a poster (it lifts, and the hero shows it); a click on the poster that's already chosen
+    /// opens its page. A double-click does the same, since its second click lands on the chosen poster.
+    /// </summary>
+    private void OnListPress(object sender, MouseButtonEventArgs e)
+    {
+        _dragFrom = e.GetPosition(GameList);
+        _dragItem = !FromStar(e.OriginalSource) && e.OriginalSource is DependencyObject source
+            ? ItemsControl.ContainerFromElement(GameList, source) as ListBoxItem : null;
+        _pressedSelected = !FromStar(e.OriginalSource) && e.OriginalSource is DependencyObject d
+            && ItemsControl.ContainerFromElement(GameList, d) is ListBoxItem { IsSelected: true } item ? item : null;
+    }
+
+    private void OnListRelease(object sender, MouseButtonEventArgs e)
+    {
+        var pressed = _pressedSelected;
+        _pressedSelected = null;
+        if (pressed == null || FromStar(e.OriginalSource)) return;
+        if (e.OriginalSource is DependencyObject d && ItemsControl.ContainerFromElement(GameList, d) == pressed)
+        {
+            e.Handled = true;
+            OpenSelected();
+        }
     }
 
     /// <summary>True when a click landed on a poster's favorite star rather than the poster itself.</summary>
@@ -509,6 +983,21 @@ public partial class LibraryPage : UserControl
     public void OpenSelected()
     {
         if (Selected is { } g) ShowDetail(g);
+    }
+
+    /// <summary>Opens on the poster grid with this game chosen and in view (Home's "View library").</summary>
+    public void SelectGame(GameEntry game)
+    {
+        if (_detailOpen) CloseDetail(refocus: false);
+        _selectedId = game.Id;
+        // If a filter or search hides it, go back to every game so it can be chosen.
+        if (GameList.ItemsSource is not IEnumerable<GameTile> tiles || !tiles.Any(t => t.Id == game.Id))
+        {
+            SearchBox.Text = "";
+            AllTab.IsChecked = true;
+        }
+        Refresh();
+        Dispatcher.BeginInvoke(FocusList, System.Windows.Threading.DispatcherPriority.Loaded);
     }
 
     public void ShowDetail(GameEntry game)
@@ -825,7 +1314,9 @@ public partial class LibraryPage : UserControl
     private void OnAddGame(object sender, RoutedEventArgs e)
     {
         var dialog = new OpenFileDialog { Filter = "Programs (*.exe)|*.exe", Title = "Choose a game's program" };
-        if (dialog.ShowDialog(Window.GetWindow(this)) != true) return;
+        bool picked = dialog.ShowDialog(Window.GetWindow(this)) == true;
+        RefocusAfterDialog(sender);
+        if (!picked) return;
         var game = LibraryScanner.FromExe(dialog.FileName);
         game.CoverPath = CoverArt.FromExeIcon(game.Id, dialog.FileName);
         if (_app.Library.Snapshot().Any(g => string.Equals(g.ExePath, game.ExePath, StringComparison.OrdinalIgnoreCase) || g.Id == game.Id))
@@ -861,7 +1352,9 @@ public partial class LibraryPage : UserControl
     private void OnAddFolder(object sender, RoutedEventArgs e)
     {
         var dialog = new OpenFolderDialog { Title = "Choose a folder where each sub-folder is a game" };
-        if (dialog.ShowDialog(Window.GetWindow(this)) != true) return;
+        bool picked = dialog.ShowDialog(Window.GetWindow(this)) == true;
+        RefocusAfterDialog(sender);
+        if (!picked) return;
         var folders = _app.Settings.Current.ScanFolders;
         if (!folders.Contains(dialog.FolderName, StringComparer.OrdinalIgnoreCase))
         {
@@ -870,6 +1363,17 @@ public partial class LibraryPage : UserControl
         }
         _ = ScanAsync(quiet: false);
     }
+
+    /// <summary>
+    /// A Windows file dialog leaves the window without keyboard focus when it closes, so keys (Ctrl+N,
+    /// arrows) went nowhere: give it back to the button that opened it, or the posters.
+    /// </summary>
+    private void RefocusAfterDialog(object sender) => Dispatcher.BeginInvoke(() =>
+    {
+        Window.GetWindow(this)?.Activate();
+        if (sender is UIElement { IsVisible: true } button) button.Focus();
+        else FocusList();
+    }, System.Windows.Threading.DispatcherPriority.Input);
 
     private void OnScan(object sender, RoutedEventArgs e) => _ = ScanAsync(quiet: false);
 

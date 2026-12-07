@@ -573,7 +573,7 @@ class LayoutEditorActivity : ComponentActivity() {
             },
             folders = folderIds.map { id ->
                 FolderInfo(id, layoutModel.drawerName(id), layoutModel.drawerControls(id).size,
-                    layoutModel.placement(id).autoCollapse, deletable = id != "more")
+                    layoutModel.placement(id).autoCollapse, deletable = id != "more", openDirection = layoutModel.placement(id).openDirection)
             },
             activeFolder = activeFolder,
             canCreateFolder = folderIds.size < MAX_FOLDERS,
@@ -664,6 +664,19 @@ class LayoutEditorActivity : ComponentActivity() {
         onAutoCollapse = { id, enabled ->
             layoutModel.placement(id).autoCollapse = enabled
             refreshComposeUi()
+        },
+        onOpenDirection = { id, direction ->
+            selectedId = id
+            hud.selectControl(id)
+            hud.setSelectedOpenDirection(direction)
+            refreshComposeUi()
+        },
+        onUpdatePreset = { name ->
+            confirm("Update \"$name\"?", "The preset is replaced with the layout you're editing now.", "Update") {
+                settings.saveHudPreset(name, layoutModel)
+                Toast.makeText(this, "Preset \"$name\" updated", Toast.LENGTH_SHORT).show()
+                refreshComposeUi()
+            }
         },
         onLabel = { hud.setSelectedLabel(it); refreshComposeUi() },
         onScale = { hud.setSelectedScale(it); refreshComposeUi() },

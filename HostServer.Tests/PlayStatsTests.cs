@@ -44,6 +44,23 @@ public class PlayStatsTests
     }
 
     [Fact]
+    public void Each_bar_knows_which_games_filled_it_so_a_click_can_rank_that_day()
+    {
+        var sessions = new[]
+        {
+            S("a", new DateTime(2026, 12, 8, 10, 0, 0), 1),
+            S("b", new DateTime(2026, 12, 8, 12, 0, 0), 2),
+            S("a", new DateTime(2026, 12, 9, 10, 0, 0), 3),
+        };
+        var tuesday = PlayStats.Compute(sessions, StatsPeriod.Week, Now).Buckets[1];
+        Assert.Equal(new DateTime(2026, 12, 8), tuesday.Start);
+        Assert.Equal(new DateTime(2026, 12, 9), tuesday.End);
+        Assert.Equal(new[] { "b", "a" }, tuesday.Games.Select(g => g.GameId)); // b led on Tuesday, though a leads the week
+        Assert.Equal(10800, tuesday.Seconds, 3);
+        Assert.Equal(2.0 / 3, tuesday.Games[0].Share, 3);
+    }
+
+    [Fact]
     public void A_session_through_midnight_is_split_between_the_days()
     {
         var late = S("a", new DateTime(2026, 12, 8, 23, 0, 0), 2); // 23:00 → 01:00

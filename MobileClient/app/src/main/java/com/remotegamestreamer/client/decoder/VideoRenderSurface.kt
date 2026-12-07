@@ -61,7 +61,7 @@ class VideoRenderSurface(context: Context) : SurfaceView(context), SurfaceHolder
     /** Safe to call from any thread, before or after the surface exists. [codec] is a Protocol.VIDEO_* value. */
     fun configure(codec: Int, width: Int, height: Int, fps: Int) {
         synchronized(lock) {
-            mime = when (codec) {
+            mime = when (com.remotegamestreamer.client.net.Protocol.baseCodec(codec)) {
                 com.remotegamestreamer.client.net.Protocol.VIDEO_HEVC -> MediaFormat.MIMETYPE_VIDEO_HEVC
                 com.remotegamestreamer.client.net.Protocol.VIDEO_AV1 -> MIME_AV1
                 else -> MediaFormat.MIMETYPE_VIDEO_AVC
@@ -124,6 +124,8 @@ class VideoRenderSurface(context: Context) : SurfaceView(context), SurfaceHolder
         try {
             val format = MediaFormat.createVideoFormat(type, streamWidth, streamHeight).apply {
                 setInteger(MediaFormat.KEY_PRIORITY, 0) // realtime
+                // Asks the decoder to run at full clock instead of pacing itself for playback (as Moonlight does).
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt())
                 setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, streamWidth * streamHeight * 2) // room for keyframes at very high bitrates
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
                 setInteger("vendor.qti-ext-dec-low-latency.enable", 1) // ignored on non-Qualcomm decoders
@@ -224,7 +226,20 @@ class VideoRenderSurface(context: Context) : SurfaceView(context), SurfaceHolder
                 add(com.remotegamestreamer.client.net.Protocol.VIDEO_H264)
                 if (MediaFormat.MIMETYPE_VIDEO_HEVC in types) add(com.remotegamestreamer.client.net.Protocol.VIDEO_HEVC)
                 if (MIME_AV1 in types) add(com.remotegamestreamer.client.net.Protocol.VIDEO_AV1)
+                if (supportsProfile(MediaFormat.MIMETYPE_VIDEO_HEVC, android.media.MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10))
+                    add(com.remotegamestreamer.client.net.Protocol.VIDEO_HEVC_10)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                    supportsProfile(MIME_AV1, android.media.MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10))
+                    add(com.remotegamestreamer.client.net.Protocol.VIDEO_AV1_10)
             }
         }
+
+        /** A decoder on this phone takes [profile] (a 10-bit one, say) for [mime]. */
+        private fun supportsProfile(mime: String, profile: Int): Boolean = runCatching {
+            android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).codecInfos.any { info ->
+                !info.isEncoder && info.supportedTypes.any { it.equals(mime, ignoreCase = true) } &&
+                    info.getCapabilitiesForType(mime).profileLevels.any { it.profile == profile }
+            }
+        }.getOrDefault(false)
     }
 }

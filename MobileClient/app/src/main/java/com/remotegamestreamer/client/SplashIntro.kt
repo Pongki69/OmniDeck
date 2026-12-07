@@ -69,7 +69,7 @@ fun SplashIntro(onFinished: () -> Unit) {
     val page = MaterialTheme.colorScheme.background
 
     LaunchedEffect(Unit) {
-        UiSounds.play(context, UiSounds.Cue.INTRO)
+        UiSounds.playIntro(context)
         clock.animateTo(END, tween((END * 1000).toInt(), easing = LinearEasing))
         fade.animateTo(0f, tween(500, easing = FastOutSlowInEasing))
         onFinished()

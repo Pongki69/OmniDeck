@@ -81,6 +81,14 @@ public static class Protocol
     public const int KeyRequestSize = 69;     // hdr | padding, as large as the reply so this can't amplify spoofed traffic
     public const int SecureHelloSize = 105;   // hdr | client public key | encrypted Hello | tag
     public const int SecureHelloPasswordSize = SecureHelloSize + PcAccess.ProofSize; // hdr | client public key | encrypted (Hello | password key) | tag
+
+    /// <summary>
+    /// Optional, right after the Hello inside the encryption: customWidth u16 | customHeight u16 | reserved u32.
+    /// Sent only by phones asking for a resolution of their own, so older PCs never see it.
+    /// </summary>
+    public const int HelloExtraSize = 8;
+    public const int SecureHelloExtraSize = SecureHelloSize + HelloExtraSize;
+    public const int SecureHelloExtraPasswordSize = SecureHelloPasswordSize + HelloExtraSize;
     public const int LookupSize = 40;         // hdr | id u32 (0 = any PC) | zero padding, as large as the reply
     public const int LookupReplySize = 40;    // hdr | id u32 | flags u8 | name length u8 | name UTF-8 (up to 30 bytes) | padding
     public const int MaxLookupName = 30;
@@ -129,6 +137,9 @@ public static class Protocol
     public const byte CodecH264 = 1;
     public const byte CodecHevc = 2;
     public const byte CodecAv1 = 3;
+    /// <summary>HEVC and AV1 in 10 bits per colour (less banding in skies and dark scenes). The Welcome still says HEVC or AV1.</summary>
+    public const byte CodecHevc10 = 4;
+    public const byte CodecAv1_10 = 5;
 
     public enum WelcomeStatus : byte { Ok = 0, BadPin = 1, Busy = 2, Locked = 3 }
 
@@ -169,7 +180,9 @@ public static class Protocol
     }
 
     /// <summary>For MaxHeight, Fps, BitrateMbps and Codec, 0 means "use the host's default".</summary>
-    public readonly record struct Hello(uint Pin, ushort VideoPort, ushort AudioPort, ushort MaxHeight, byte Fps, ushort BitrateMbps, byte Codec, byte Profile = 0, byte Features = 0)
+    /// <param name="CustomWidth">With <paramref name="CustomHeight"/>: the box the picture must fit, from the hello's extra bytes. 0 = none.</param>
+    public readonly record struct Hello(uint Pin, ushort VideoPort, ushort AudioPort, ushort MaxHeight, byte Fps, ushort BitrateMbps, byte Codec, byte Profile = 0, byte Features = 0,
+        ushort CustomWidth = 0, ushort CustomHeight = 0)
     {
         public bool AcceptsPlaybackHint => (Features & FeaturePlaybackHint) != 0;
         public bool SendsExtendedKeys => (Features & FeatureExtendedKeys) != 0;
@@ -188,7 +201,9 @@ public static class Protocol
         (ushort)(d[15] | d[18] << 8), // bitrate: low byte, high byte in what used to be reserved
         d[16],
         d[17],
-        d[19]); // features: always 0 from phones before v1.1
+        d[19], // features: always 0 from phones before v1.1
+        d.Length >= HelloSize + HelloExtraSize ? BinaryPrimitives.ReadUInt16LittleEndian(d[HelloSize..]) : (ushort)0,
+        d.Length >= HelloSize + HelloExtraSize ? BinaryPrimitives.ReadUInt16LittleEndian(d[(HelloSize + 2)..]) : (ushort)0);
 
     public static byte[] BuildWelcome(WelcomeStatus status, uint token, StreamParameters p)
     {
@@ -250,9 +265,25 @@ public static class Protocol
     /// <summary>The phone's shared preferences: its theme colour (index into the shared list) and whether it changed there.</summary>
     /// <param name="Overlay">The phone's performance overlay; null from phones that don't say.</param>
     /// <param name="SmoothPlayback">The phone's playback setting; null from phones that don't say.</param>
-    public readonly record struct Prefs(uint Token, byte Theme, bool ThemeChanged, bool? Overlay = null, bool? SmoothPlayback = null);
+    /// <summary>
+    /// Prefs flags from phones that keep the PC's overlay apart from their own: bit 4 says so, bit 6 asks for the
+    /// PC's overlay to be set, and bit 5 is its value. Without bit 6 the PC's overlay is left as it is.
+    /// </summary>
+    public const byte PrefsSeparateOverlays = 0x10;
+    public const byte PrefsPcOverlayOn = 0x20;
+    public const byte PrefsSetPcOverlay = 0x40;
 
-    public static byte[] BuildPrefs(uint token, byte theme, bool themeChanged, bool? overlay = null, bool? smoothPlayback = null)
+    /// <param name="SeparateOverlays">The phone has its own overlay switch and one for the PC. Older phones had a
+    /// single switch, which the PC copied (<paramref name="Overlay"/>).</param>
+    /// <param name="PcOverlay">With <paramref name="SeparateOverlays"/>: the PC's overlay as set on the phone, or null to leave it.</param>
+    public readonly record struct Prefs(uint Token, byte Theme, bool ThemeChanged, bool? Overlay = null, bool? SmoothPlayback = null,
+        bool SeparateOverlays = false, bool? PcOverlay = null)
+    {
+        /// <summary>What the PC's own overlay should become: null leaves it alone.</summary>
+        public bool? PcOverlayWanted => SeparateOverlays ? PcOverlay : Overlay;
+    }
+
+    public static byte[] BuildPrefs(uint token, byte theme, bool themeChanged, bool? overlay = null, bool? smoothPlayback = null, bool separate = false, bool? pcOverlay = null)
     {
         var d = new byte[PrefsSize];
         WriteHeader(d, TypePrefs);
@@ -261,6 +292,7 @@ public static class Protocol
         int flags = themeChanged ? PrefsThemeChanged : 0;
         if (overlay is bool on && smoothPlayback is bool smooth)
             flags |= PrefsHasOptions | (on ? PrefsOverlayOn : 0) | (smooth ? PrefsSmoothPlayback : 0);
+        if (separate) flags |= PrefsSeparateOverlays | (pcOverlay is bool pc ? PrefsSetPcOverlay | (pc ? PrefsPcOverlayOn : 0) : 0);
         d[9] = (byte)flags;
         return d;
     }
@@ -269,7 +301,9 @@ public static class Protocol
     {
         bool options = (d[9] & PrefsHasOptions) != 0;
         return new(BinaryPrimitives.ReadUInt32LittleEndian(d[4..]), d[8], (d[9] & PrefsThemeChanged) != 0,
-            options ? (d[9] & PrefsOverlayOn) != 0 : null, options ? (d[9] & PrefsSmoothPlayback) != 0 : null);
+            options ? (d[9] & PrefsOverlayOn) != 0 : null, options ? (d[9] & PrefsSmoothPlayback) != 0 : null,
+            (d[9] & PrefsSeparateOverlays) != 0,
+            (d[9] & PrefsSeparateOverlays) != 0 && (d[9] & PrefsSetPcOverlay) != 0 ? (d[9] & PrefsPcOverlayOn) != 0 : null);
     }
 
     public static byte[] BuildPrefsReply(byte theme)
@@ -289,4 +323,4 @@ public enum VideoCodec : byte { H264 = 0, Hevc = 1, Av1 = 2 }
 /// <summary>The streaming mode chosen on the phone. Changes the encoder buffer and keyframe spacing.</summary>
 public enum LatencyProfile : byte { Balanced = 0, UltraLow = 1, HighQuality = 2 }
 
-public sealed record StreamParameters(VideoCodec Codec, int Width, int Height, int Fps, int AudioSampleRate, bool MouseEnabled = false, int BitrateMbps = 30, int RequestedFps = 60, LatencyProfile Profile = LatencyProfile.Balanced, VideoCodec RequestedCodec = VideoCodec.H264, byte PlaybackHint = 0, int OutputIndex = -1, bool ExtendedKeys = false, bool? ConfirmWithB = null, bool SingleSocket = false);
+public sealed record StreamParameters(VideoCodec Codec, int Width, int Height, int Fps, int AudioSampleRate, bool MouseEnabled = false, int BitrateMbps = 30, int RequestedFps = 60, LatencyProfile Profile = LatencyProfile.Balanced, VideoCodec RequestedCodec = VideoCodec.H264, byte PlaybackHint = 0, int OutputIndex = -1, bool ExtendedKeys = false, bool? ConfirmWithB = null, bool SingleSocket = false, bool TenBit = false);

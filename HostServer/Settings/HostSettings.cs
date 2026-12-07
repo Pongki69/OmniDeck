@@ -198,6 +198,12 @@ public sealed class HostSettings
     /// </summary>
     public bool DesktopMouse { get; set; }
 
+    /// <summary>The Stream page's "Mouse & keyboard" switch for the phone, kept across restarts. A game's launcher switch doesn't change it.</summary>
+    public bool PhoneMouseKeyboard { get; set; }
+
+    /// <summary>Mouse or keyboard from the phone unplugs the virtual controller and the controller plugs it back, so games see one at a time.</summary>
+    public bool ExclusiveInput { get; set; } = true;
+
     /// <summary>The mode in force, honouring the older on/off switch.</summary>
     [JsonIgnore]
     public ControllerUiMode EffectiveControllerMode => ControllerNavigation ? ControllerMode : ControllerUiMode.Off;
@@ -221,7 +227,12 @@ public sealed class HostSettings
 
     /// <summary>Folders the user asked to scan for games.</summary>
     public List<string> ScanFolders { get; set; } = new();
+
+    /// <summary>How the library orders its posters; Custom is the order the user dragged them into.</summary>
+    public LibrarySort LibrarySort { get; set; } = LibrarySort.NameAscending;
 }
+
+public enum LibrarySort { NameAscending, NameDescending, RecentlyPlayed, MostPlayed, RecentlyAdded, Custom }
 
 /// <summary>Loads and saves <see cref="HostSettings"/> as JSON. A damaged file falls back to defaults.</summary>
 public sealed class SettingsStore

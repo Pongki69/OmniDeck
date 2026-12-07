@@ -68,7 +68,9 @@ import com.remotegamestreamer.client.input.HudLayout
 /** One control in the Actions list. [destination] is HudLayout.MAIN, HudLayout.HIDDEN or a folder id. */
 data class ControlRow(val id: String, val name: String, val destination: String, val canUseFolders: Boolean, val canHide: Boolean = true)
 
-data class FolderInfo(val id: String, val name: String, val count: Int, val autoCollapse: Boolean, val deletable: Boolean)
+data class FolderInfo(val id: String, val name: String, val count: Int, val autoCollapse: Boolean, val deletable: Boolean,
+    /** HudLayout.OPEN_*: which way the folder opens. */
+    val openDirection: Int = HudLayout.OPEN_AUTO)
 
 data class LayoutEditorUiState(
     val landscape: Boolean,
@@ -120,6 +122,9 @@ data class LayoutEditorActions(
     val onChooseFolderControls: (String) -> Unit,
     val onDeleteFolder: (String) -> Unit,
     val onAutoCollapse: (String, Boolean) -> Unit,
+    val onOpenDirection: (String, Int) -> Unit = { _, _ -> },
+    /** Overwrites the saved preset in use with the layout being edited. */
+    val onUpdatePreset: (String) -> Unit = {},
     val onLabel: (String) -> Unit,
     val onScale: (Float) -> Unit,
     val onOpacity: (Int) -> Unit,
@@ -348,6 +353,10 @@ private fun LayoutControls(state: LayoutEditorUiState, actions: LayoutEditorActi
     }
     EditorGroup("Presets") {
         SheetChoiceRow("Layout preset", state.presets.map { it.removePrefix("Preset: ") }, state.selectedPreset, onSelect = actions.onPreset)
+        val builtInCount = state.presets.size - state.savedPresets.size
+        state.savedPresets.getOrNull(state.selectedPreset - builtInCount)?.let { inUse ->
+            ActionRow(EditorGlyph.PRESET, "Update \"$inUse\"", "Save your changes into this preset") { actions.onUpdatePreset(inUse) }
+        }
         ActionRow(EditorGlyph.ADD, "Save as a new preset", "Keep this layout to load again later", onClick = actions.onSavePreset)
     }
     if (state.savedPresets.isNotEmpty()) {
@@ -498,6 +507,12 @@ private fun FolderManager(state: LayoutEditorUiState, actions: LayoutEditorActio
             else "The folder stays open until you tap its button or the screen outside it",
             active.autoCollapse,
         ) { actions.onAutoCollapse(active.id, it) }
+        SheetChoiceRow(
+            "Opens",
+            listOf("Away from the edges", "Up", "Down", "Left", "Right"),
+            active.openDirection.coerceIn(HudLayout.OPEN_AUTO, HudLayout.OPEN_RIGHT),
+        ) { actions.onOpenDirection(active.id, it) }
+        EditorCaption("On the preview, tap the folder button to open or close it, as in a game.")
         ActionRow(
             EditorGlyph.CHECKLIST, "Choose controls",
             if (active.count == 0) "Empty. Pick what goes inside." else "${active.count} control${if (active.count == 1) "" else "s"} inside",

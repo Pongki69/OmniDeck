@@ -50,6 +50,18 @@ public sealed class VirtualPadManager : IPadSink, IDisposable
     private readonly object _sync = new();
     private bool _mouseEnabled;
     private object? _owner;
+    private bool _padHidden, _toldHidden;
+
+    /// <summary>
+    /// One input at a time: mouse or keyboard from the phone unplugs the virtual controller, so games that
+    /// show pad or keyboard prompts (and some that take only one) see a keyboard-and-mouse player; the next
+    /// controller input plugs it back in, and the phone's mouse is ignored while the controller is in use.
+    /// </summary>
+    public bool ExclusiveInput { get; set; } = true;
+
+    /// <summary>The controller was unplugged (false) or plugged back in (true) because the input in use changed. Raised under the pad lock: keep it short.</summary>
+    public event Action<bool>? ControllerShownChanged;
+
     private readonly Channel<TypingJob> _typing = Channel.CreateUnbounded<TypingJob>(new UnboundedChannelOptions { SingleReader = true });
     private int _typingGeneration;
 
@@ -78,6 +90,7 @@ public sealed class VirtualPadManager : IPadSink, IDisposable
         lock (_sync)
         {
             if (!_mouseEnabled) return false;
+            if (ExclusiveInput) HidePadLocked();
             _typing.Writer.TryWrite(new TypingJob(text, key, modifiers, _typingGeneration));
             return true;
         }
@@ -140,6 +153,7 @@ public sealed class VirtualPadManager : IPadSink, IDisposable
         lock (_sync)
         {
             _owner = owner;
+            _padHidden = _toldHidden = false;
             if (_controller != null)
             {
                 ReleaseLocked();
@@ -163,6 +177,7 @@ public sealed class VirtualPadManager : IPadSink, IDisposable
             _owner = null;
             CancelTypingLocked(); // nothing left in the queue may be typed after the phone has gone
             DisconnectLocked();
+            _padHidden = false;
         }
     }
 
@@ -170,9 +185,53 @@ public sealed class VirtualPadManager : IPadSink, IDisposable
     {
         lock (_sync)
         {
+            bool mouse = _mouseEnabled && (p.MouseDeltaX != 0 || p.MouseDeltaY != 0 || p.MouseButtons != 0);
+            if (ExclusiveInput && _owner != null)
+            {
+                bool pad = !IsNeutral(p);
+                if (pad && _padHidden) ShowPadLocked();
+                else if (mouse && !pad) HidePadLocked();
+                // The controller is in use: a stray touch on the mouse area must not make the game switch.
+                if (pad) mouse = false;
+            }
             ApplyController(p);
-            if (_mouseEnabled) ApplyMouse(p.MouseDeltaX, p.MouseDeltaY, p.MouseButtons);
+            if (mouse || _mouseButtons != 0) ApplyMouse(mouse ? p.MouseDeltaX : (short)0, mouse ? p.MouseDeltaY : (short)0, mouse ? p.MouseButtons : (byte)0);
         }
+    }
+
+    /// <summary>Sticks inside a small dead zone, triggers barely pressed and no buttons: what an idle pad (touch or physical) sends.</summary>
+    public static bool IsNeutral(in ControllerStatePacket p)
+    {
+        const int StickDeadZone = 7000, TriggerDeadZone = 30;
+        return p.Buttons == 0 && p.LeftTrigger < TriggerDeadZone && p.RightTrigger < TriggerDeadZone
+            && Math.Abs((int)p.ThumbLX) < StickDeadZone && Math.Abs((int)p.ThumbLY) < StickDeadZone
+            && Math.Abs((int)p.ThumbRX) < StickDeadZone && Math.Abs((int)p.ThumbRY) < StickDeadZone;
+    }
+
+    private void HidePadLocked()
+    {
+        if (_padHidden || _controller == null) return;
+        DisconnectLocked();
+        _padHidden = true;
+        if (!_toldHidden)
+        {
+            _toldHidden = true;
+            AppLog.Info("Mouse or keyboard in use: the virtual controller is unplugged so games switch to them. It comes back with the next controller input.");
+        }
+        ControllerShownChanged?.Invoke(false);
+    }
+
+    private void ShowPadLocked()
+    {
+        if (!_padHidden || _client == null || _owner == null) return;
+        _padHidden = false;
+        if (_mouseButtons != 0) ApplyMouse(0, 0, 0); // let go of a held click before the pad takes over
+        var controller = _client.CreateXbox360Controller();
+        controller.AutoSubmitReport = false;
+        controller.Connect();
+        _controller = controller;
+        _hasLast = false;
+        ControllerShownChanged?.Invoke(true);
     }
 
     public void Neutralize()

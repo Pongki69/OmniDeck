@@ -92,7 +92,11 @@ internal fun AccountSection(modifier: Modifier) {
         scope.launch {
             try {
                 val fetched = account.fetchStats()
-                games = store.save(StatsJson.merge(store.load(), fetched.games))
+                // Stats cached for another account (signed in before) don't mix with this one's.
+                val uid = account.user?.uid.orEmpty()
+                val cached = if (store.owner == null || store.owner == uid) store.load() else emptyList()
+                store.owner = uid
+                games = store.save(StatsJson.merge(cached, fetched.games))
                 cloudDays = store.saveDays(fetched.days)
                 status = "Up to date"
             } catch (e: CloudException) {
@@ -161,7 +165,7 @@ internal fun AccountSection(modifier: Modifier) {
                     }
                 }
                 else -> {
-                    AccountHeader(signedIn.displayName ?: signedIn.email, signedIn.email)
+                    AccountHeader(account, signedIn)
                     ActionRow(EditorGlyph.SYNC, "Refresh", status ?: "Get the latest stats from your account", enabled = !busy) { refresh() }
                     ActionRow(EditorGlyph.SIGN_OUT, "Sign out", "Stats already on this phone stay here", chevron = false) {
                         scope.launch { account.signOut(context); user = null; status = null }
@@ -176,13 +180,15 @@ internal fun AccountSection(modifier: Modifier) {
             } else {
                 PeriodTabs(period) { period = it }
                 val icons = remember(games) { games.associate { it.name.lowercase() to it.icon } }
+                // The same game on two PCs of this account counts once, with both PCs' time.
+                val shown = remember(games) { StatsJson.byGame(games) }
                 if (period == StatsPeriod.ALL) {
                     Row(Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.IntrinsicSize.Min).padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        StatTile("Total playtime", StatsJson.formatDuration(games.sumOf { it.seconds }), Modifier.weight(1f))
-                        StatTile("Games", games.size.toString(), Modifier.weight(1f))
+                        StatTile("Total playtime", StatsJson.formatDuration(shown.sumOf { it.seconds }), Modifier.weight(1f))
+                        StatTile("Games", shown.size.toString(), Modifier.weight(1f))
                     }
-                    val total = games.sumOf { it.seconds }.coerceAtLeast(1)
-                    GameList(games.map { g ->
+                    val total = shown.sumOf { it.seconds }.coerceAtLeast(1)
+                    GameList(shown.map { g ->
                         GameEntry(g.name.lowercase(), g.name, g.icon, g.seconds,
                             listOfNotNull("${g.seconds * 100 / total}%", g.pcName,
                                 if (g.sessionCount > 0) "${g.sessionCount} session${if (g.sessionCount == 1) "" else "s"}" else null).joinToString(" · "))
@@ -215,12 +221,11 @@ internal fun AccountSection(modifier: Modifier) {
 }
 
 @Composable
-private fun AccountHeader(name: String, email: String) {
+private fun AccountHeader(account: CloudAccount, user: com.remotegamestreamer.client.cloud.AccountUser) {
+    val name = user.displayName ?: user.email
+    val email = user.email
     Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(
-            Modifier.size(44.dp).clip(CircleShape).background(Brush.linearGradient(listOf(MaterialTheme.colorScheme.primary, Color(0xFF1F6F8B)))),
-            contentAlignment = Alignment.Center,
-        ) { Text(name.take(1).uppercase(), color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.Bold, fontSize = 18.sp) }
+        AccountAvatar(account, user, 44.dp)
         Column(Modifier.weight(1f).padding(start = 14.dp)) {
             Text(name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (email != name) Text(email, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
@@ -591,6 +596,12 @@ private fun GameRow(rank: Int, name: String, icon: String?, time: String, detail
 /** The stats kept on the phone: imported files merged with the latest from the account. */
 private class LocalStats(context: Context) {
     private val file = File(context.filesDir, "play-stats.json")
+    private val ownerFile = File(context.filesDir, "play-stats-owner.txt")
+
+    /** The account (uid) whose stats are cached, or null before the first fetch. */
+    var owner: String?
+        get() = runCatching { ownerFile.readText().trim().ifEmpty { null } }.getOrNull()
+        set(v) { runCatching { ownerFile.writeText(v.orEmpty()) } }
 
     private val daysFile = File(context.filesDir, "play-days.json")
 

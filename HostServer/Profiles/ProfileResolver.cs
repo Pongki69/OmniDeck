@@ -20,7 +20,7 @@ public static class ProfileResolver
 
         var h = hello;
         if (profile.MaxHeight is int height) h = h with { MaxHeight = (ushort)Math.Clamp(height, 360, 2160) };
-        if (profile.Fps is int fps) h = h with { Fps = (byte)Math.Clamp(fps, 15, 144) };
+        if (profile.Fps is int fps) h = h with { Fps = (byte)Math.Clamp(fps, 1, Capture.StreamNegotiator.MaxFps) };
         if (profile.BitrateMbps is int mbps) h = h with { BitrateMbps = (ushort)Math.Clamp(mbps, 2, Capture.StreamNegotiator.MaxBitrateMbps) };
 
         if (profile.Codec is VideoCodec wanted)
@@ -28,7 +28,7 @@ public static class ProfileResolver
             // The phone only asks for codecs it can decode, so a profile may step down
             // (AV1 → HEVC → H.264) but never up past what this phone requested.
             VideoCodec? asked = FromWire(hello.Codec);
-            if (asked == null || Rank(wanted) <= Rank(asked.Value)) h = h with { Codec = ToWire(wanted) };
+            if (asked == null || Rank(wanted) <= Rank(asked.Value)) h = h with { Codec = wanted == asked ? hello.Codec : ToWire(wanted) }; // keeps 10-bit
             else notes.Add($"The profile asks for {Name(wanted)}, but this phone requested {Name(asked.Value)}, so {Name(asked.Value)} is kept.");
         }
 
@@ -51,8 +51,8 @@ public static class ProfileResolver
     private static VideoCodec? FromWire(byte codec) => codec switch
     {
         Protocol.CodecH264 => VideoCodec.H264,
-        Protocol.CodecHevc => VideoCodec.Hevc,
-        Protocol.CodecAv1 => VideoCodec.Av1,
+        Protocol.CodecHevc or Protocol.CodecHevc10 => VideoCodec.Hevc,
+        Protocol.CodecAv1 or Protocol.CodecAv1_10 => VideoCodec.Av1,
         _ => null,
     };
 

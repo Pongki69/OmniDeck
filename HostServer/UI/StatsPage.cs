@@ -22,7 +22,22 @@ public sealed class StatsPage : UserControl
     private readonly Dictionary<string, (TextBlock Value, TextBlock Note)> _tileText = new();
     private readonly TextBlock _chartTitle = new() { Foreground = Forms.Res("Text"), FontSize = 18, FontWeight = FontWeights.SemiBold };
     private readonly TextBlock _chartNote = new() { Foreground = Forms.Res("Muted"), FontSize = 13, Margin = new Thickness(0, 4, 0, 0) };
-    private readonly Grid _chart = new() { Height = ChartHeight + 26, Margin = new Thickness(0, 22, 0, 0) };
+    private readonly Grid _chart = new() { Height = ChartHeight + 26 + 18, Margin = new Thickness(0, 10, 0, 0) }; // 18: room for the top scale label
+    private readonly WrapPanel _legend = new() { Margin = new Thickness(0, 12, 0, 0) };
+    private readonly Button _wholePeriod = new() { Visibility = Visibility.Collapsed, Margin = new Thickness(8, -4, -8, 0), VerticalAlignment = VerticalAlignment.Top };
+    private List<GameSession> _sessions = new();
+    private Dictionary<string, GameEntry> _games = new();
+    private PeriodStats? _stats;
+    /// <summary>The bar clicked in the chart (its start), whose games the ranking shows. Null shows the whole period.</summary>
+    private DateTime? _selected;
+    private readonly Dictionary<string, Brush> _gameColors = new();
+
+    /// <summary>Game colours in the chart and its legend: the accent for the leader, then hues that tell apart on the dark cards.</summary>
+    private static readonly Color[] Palette =
+    {
+        Color.FromRgb(0x5B, 0x9D, 0xFF), Color.FromRgb(0xFF, 0xB5, 0x47), Color.FromRgb(0xFF, 0x6B, 0x9A),
+        Color.FromRgb(0xB4, 0x8C, 0xFF), Color.FromRgb(0x4F, 0xD1, 0xC5), Color.FromRgb(0xF5, 0xE6, 0x63),
+    };
     private readonly StackPanel _ranking = new();
     private readonly TextBlock _rankingTitle = new() { Foreground = Forms.Res("Text"), FontSize = 18, FontWeight = FontWeights.SemiBold };
     private readonly Grid _lower = new() { Margin = new Thickness(0, 22, 0, 0) };
@@ -68,8 +83,14 @@ public sealed class StatsPage : UserControl
         foreach (var caption in new[] { "TOTAL PLAYTIME", "SESSIONS", "DAILY AVERAGE", "LONGEST SESSION", "STREAK" })
             _tiles.Children.Add(Tile(caption));
 
-        _chartCard = new Border { Style = Forms.StyleOf("CardBorder"), Padding = new Thickness(26, 22, 26, 20), Child = Stack(_chartTitle, _chartNote, _chart) };
-        _rankCard = new Border { Style = Forms.StyleOf("CardBorder"), Padding = new Thickness(22, 22, 22, 16), Child = Stack(_rankingTitle, _ranking) };
+        _chartCard = new Border { Style = Forms.StyleOf("CardBorder"), Padding = new Thickness(26, 22, 26, 20), Child = Stack(_chartTitle, _chartNote, _chart, _legend) };
+        _wholePeriod.Style = Forms.StyleOf("Ghost");
+        _wholePeriod.Click += (_, _) => Select(null);
+        var rankHead = new DockPanel();
+        DockPanel.SetDock(_wholePeriod, Dock.Right);
+        rankHead.Children.Add(_wholePeriod);
+        rankHead.Children.Add(_rankingTitle);
+        _rankCard = new Border { Style = Forms.StyleOf("CardBorder"), Padding = new Thickness(22, 22, 22, 16), Child = Stack(rankHead, _ranking) };
         _lower.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(7, GridUnitType.Star) });
         _lower.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(22) });
         _lower.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(5, GridUnitType.Star) });
@@ -147,6 +168,7 @@ public sealed class StatsPage : UserControl
     private void ShowPeriod(StatsPeriod period)
     {
         _period = period;
+        _selected = null;
         Refresh(animate: true);
     }
 
@@ -162,6 +184,14 @@ public sealed class StatsPage : UserControl
             if (games.TryGetValue(id, out var g)) sessions.Add(new GameSession(id, g.Name, s));
 
         var stats = PlayStats.Compute(sessions, _period, DateTime.Now);
+        _sessions = sessions;
+        _games = games;
+        _stats = stats;
+        // Each game keeps one colour for the period, by its rank: the leader in the accent.
+        _gameColors.Clear();
+        for (int i = 0; i < stats.Ranking.Count; i++)
+            _gameColors[stats.Ranking[i].GameId] = i == 0 ? Forms.Res("Accent") : i <= Palette.Length ? new SolidColorBrush(Palette[i - 1]) : Forms.Res("Dim");
+        if (_selected is { } picked && stats.Buckets.All(b => b.Start != picked)) _selected = null;
         string span = _period switch
         {
             StatsPeriod.Day => "yesterday",
@@ -185,15 +215,8 @@ public sealed class StatsPage : UserControl
         };
         _chartNote.Text = $"{stats.From:d MMM} – {stats.To.AddDays(-1):d MMM yyyy}";
         ShowChart(stats.Buckets, animate);
-
-        _rankingTitle.Text = _period switch
-        {
-            StatsPeriod.Day => "Top games today",
-            StatsPeriod.Week => "Top games this week",
-            StatsPeriod.Month => "Top games this month",
-            _ => "Top games this year",
-        };
-        ShowRanking(stats.Ranking, games, animate || _firstShow);
+        ShowLegend(stats.Ranking);
+        ShowSelection(animate || _firstShow);
         _firstShow = false;
         if (animate) Motion.Stagger(_tiles, stepMs: 40, startMs: 0);
     }
@@ -212,26 +235,157 @@ public sealed class StatsPage : UserControl
         return Math.Abs(pct) < 1 ? $"Same as {span}" : $"{(pct > 0 ? "+" : "−")}{Math.Abs(pct):0}% vs {span}";
     }
 
+    /// <summary>Picks a bar (null: the whole period) and shows its games beside the chart.</summary>
+    private void Select(DateTime? start)
+    {
+        _selected = start;
+        if (_stats != null) ShowChart(_stats.Buckets, animate: false);
+        ShowSelection(animate: true);
+    }
+
+    private void ShowSelection(bool animate)
+    {
+        if (_stats == null) return;
+        var bucket = _selected is { } start ? _stats.Buckets.FirstOrDefault(b => b.Start == start) : null;
+        if (bucket == null)
+        {
+            _rankingTitle.Text = _period switch
+            {
+                StatsPeriod.Day => "Top games today",
+                StatsPeriod.Week => "Top games this week",
+                StatsPeriod.Month => "Top games this month",
+                _ => "Top games this year",
+            };
+            _wholePeriod.Visibility = Visibility.Collapsed;
+            ShowRanking(_stats.Ranking, _games, animate);
+            return;
+        }
+        _rankingTitle.Text = "Top games " + BucketName(bucket);
+        _wholePeriod.Content = _period switch
+        {
+            StatsPeriod.Day => "All day",
+            StatsPeriod.Week => "All week",
+            StatsPeriod.Month => "All month",
+            _ => "All year",
+        };
+        _wholePeriod.Visibility = Visibility.Visible;
+        ShowRanking(bucket.Games, _games, animate);
+    }
+
+    /// <summary>"on Sat 6 Dec", "from 14:00 to 15:00", "in March".</summary>
+    private string BucketName(StatsBucket b) => _period switch
+    {
+        StatsPeriod.Day => $"from {b.Start:HH:mm} to {b.End:HH:mm}",
+        StatsPeriod.Year => $"in {b.Start:MMMM}",
+        _ => $"on {b.Start:ddd d MMM}",
+    };
+
+    /// <summary>A round time for the top of the chart's scale, so its lines read "1 h", "30 min" and so on.</summary>
+    private static double NiceCeiling(double seconds)
+    {
+        foreach (double step in new double[] { 600, 900, 1800, 3600, 7200, 10800, 14400, 21600, 28800, 43200, 86400, 172800, 360000, 720000, 1440000 })
+            if (seconds <= step) return step;
+        return Math.Ceiling(seconds / 1440000) * 1440000;
+    }
+
+    private void ShowLegend(IReadOnlyList<GameTotal> ranking)
+    {
+        _legend.Children.Clear();
+        foreach (var g in ranking.Take(Palette.Length + 1))
+        {
+            var item = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 16, 0) };
+            item.Children.Add(new Border { Width = 10, Height = 10, CornerRadius = new CornerRadius(3), Background = _gameColors[g.GameId], VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) });
+            item.Children.Add(new TextBlock { Text = g.Name, Foreground = Forms.Res("TabText"), FontSize = 12, MaxWidth = 160, TextTrimming = TextTrimming.CharacterEllipsis });
+            _legend.Children.Add(item);
+        }
+        if (ranking.Count > Palette.Length + 1)
+            _legend.Children.Add(new TextBlock { Text = $"+{ranking.Count - Palette.Length - 1} more", Foreground = Forms.Res("Muted"), FontSize = 12, Margin = new Thickness(0, 4, 0, 0) });
+        _legend.Visibility = ranking.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>A bar's tooltip: when, the total, and each game's part, so it's clear who filled it.</summary>
+    private object BarTip(StatsBucket b)
+    {
+        var tip = new StackPanel { MinWidth = 180 };
+        tip.Children.Add(new TextBlock { Text = char.ToUpper(BucketName(b)[0]) + BucketName(b)[1..], FontWeight = FontWeights.SemiBold });
+        tip.Children.Add(new TextBlock { Text = PlayStats.Format(b.Seconds) + " played", Margin = new Thickness(0, 2, 0, 6), Opacity = 0.8 });
+        foreach (var g in b.Games.Take(8))
+        {
+            var row = new DockPanel { Margin = new Thickness(0, 2, 0, 0) };
+            var swatch = new Border { Width = 9, Height = 9, CornerRadius = new CornerRadius(2), Background = _gameColors.GetValueOrDefault(g.GameId) ?? Forms.Res("Dim"), Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center };
+            var time = new TextBlock { Text = PlayStats.Format(g.Seconds), Margin = new Thickness(14, 0, 0, 0) };
+            DockPanel.SetDock(swatch, Dock.Left);
+            DockPanel.SetDock(time, Dock.Right);
+            row.Children.Add(swatch);
+            row.Children.Add(time);
+            row.Children.Add(new TextBlock { Text = g.Name, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 220 });
+            tip.Children.Add(row);
+        }
+        if (b.Seconds > 0) tip.Children.Add(new TextBlock { Text = "Click to see this in the ranking", FontSize = 11, Opacity = 0.6, Margin = new Thickness(0, 6, 0, 0) });
+        return tip;
+    }
+
     private void ShowChart(IReadOnlyList<StatsBucket> buckets, bool animate)
     {
         _chart.Children.Clear();
         _chart.ColumnDefinitions.Clear();
-        double max = Math.Max(60, buckets.Max(b => b.Seconds));
-        int top = buckets.Select((b, i) => (b, i)).OrderByDescending(t => t.b.Seconds).First().i;
+        double max = NiceCeiling(Math.Max(60, buckets.Max(b => b.Seconds)));
+
+        // The time scale: a line at half and at the top, labelled, behind the bars.
+        foreach (double share in new[] { 0.5, 1.0 })
+        {
+            var line = new Border { Height = 1, Background = Forms.Res("Rim"), Opacity = 0.7, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 26 + share * ChartHeight) };
+            var mark = new TextBlock { Text = PlayStats.Format(max * share), Foreground = Forms.Res("Dim"), FontSize = 11, VerticalAlignment = VerticalAlignment.Bottom, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 28 + share * ChartHeight) };
+            Grid.SetColumnSpan(line, Math.Max(1, buckets.Count));
+            Grid.SetColumnSpan(mark, Math.Max(1, buckets.Count));
+            Panel.SetZIndex(line, -1);
+            _chart.Children.Add(line);
+            _chart.Children.Add(mark);
+        }
+
         for (int i = 0; i < buckets.Count; i++)
         {
             var b = buckets[i];
             _chart.ColumnDefinitions.Add(new ColumnDefinition());
             double height = b.Seconds <= 0 ? 3 : Math.Max(6, b.Seconds / max * ChartHeight);
+            bool picked = _selected == b.Start && b.Seconds > 0;
+
+            // Stacked by game, the period's leader at the bottom, each in its colour.
+            var stack = new Grid();
+            var parts = b.Games.OrderBy(g => _stats?.Ranking.ToList().FindIndex(r => r.GameId == g.GameId) ?? 0).Reverse().ToList();
+            for (int k = 0; k < parts.Count; k++)
+            {
+                stack.RowDefinitions.Add(new RowDefinition { Height = new GridLength(Math.Max(parts[k].Seconds, 1), GridUnitType.Star) });
+                var seg = new Border { Background = _gameColors.GetValueOrDefault(parts[k].GameId) ?? Forms.Res("AccentSoft") };
+                Grid.SetRow(seg, k);
+                stack.Children.Add(seg);
+            }
             var bar = new Border
             {
                 Height = height, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(buckets.Count > 14 ? 1.5 : 5, 0, buckets.Count > 14 ? 1.5 : 5, 26),
-                CornerRadius = new CornerRadius(4, 4, 1, 1),
-                Background = b.Seconds <= 0 ? Forms.Res("CardRaised") : Forms.Res(i == top ? "Accent" : "AccentSoft"),
-                ToolTip = $"{(b.Label.Length > 0 ? b.Label : "")} {PlayStats.Format(b.Seconds)}".Trim(),
+                CornerRadius = new CornerRadius(4, 4, 1, 1), ClipToBounds = true,
+                Background = b.Seconds <= 0 ? Forms.Res("CardRaised") : Brushes.Transparent,
+                Child = b.Seconds > 0 ? stack : null,
+                ToolTip = BarTip(b),
+                Opacity = _selected != null && !picked && b.Seconds > 0 ? 0.45 : 1,
+                BorderBrush = picked ? Forms.Res("Text") : null,
+                BorderThickness = picked ? new Thickness(1.5) : new Thickness(0),
+                Cursor = b.Seconds > 0 ? System.Windows.Input.Cursors.Hand : null,
             };
-            if (b.Seconds > 0 && i != top) bar.BorderBrush = new SolidColorBrush(Theme.A(0x66));
-            if (b.Seconds > 0 && i != top) bar.BorderThickness = new Thickness(1, 1, 1, 0);
+            ToolTipService.SetInitialShowDelay(bar, 80);
+            ToolTipService.SetShowDuration(bar, 20000);
+            if (b.Seconds > 0)
+            {
+                var start = b.Start;
+                // A wide invisible hit area, so thin bars in the month view are easy to click.
+                var hit = new Border { Background = Brushes.Transparent, ToolTip = BarTip(b), Cursor = System.Windows.Input.Cursors.Hand }; // its own tip: one element can't sit in two
+                ToolTipService.SetInitialShowDelay(hit, 80);
+                ToolTipService.SetShowDuration(hit, 20000);
+                hit.MouseLeftButtonUp += (_, _) => Select(_selected == start ? null : start);
+                bar.MouseLeftButtonUp += (_, _) => Select(_selected == start ? null : start);
+                Grid.SetColumn(hit, i);
+                _chart.Children.Add(hit);
+            }
             var label = new TextBlock { Text = b.Label, Foreground = Forms.Res("Muted"), FontSize = 11.5, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom };
             Grid.SetColumn(bar, i);
             Grid.SetColumn(label, i);

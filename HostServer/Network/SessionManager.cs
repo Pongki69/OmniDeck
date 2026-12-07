@@ -55,6 +55,12 @@ public sealed class SessionManager
     public SessionInfo? Current { get { lock (_lock) return _session; } }
 
     /// <summary>Handles one datagram. Returns a reply to send to <paramref name="from"/>, or null.</summary>
+    /// <summary>
+    /// True while this PC has an access password. Then only the password opens it: the PIN is for PCs
+    /// without one, like RustDesk's "use permanent password" mode.
+    /// </summary>
+    public Func<bool>? PasswordRequired { get; set; }
+
     /// <param name="passwordAccepted">The encrypted hello carried this PC's access password, so no PIN is needed.</param>
     public byte[]? HandleDatagram(ReadOnlySpan<byte> d, IPEndPoint from, long nowMs, bool passwordAccepted = false)
     {
@@ -62,7 +68,7 @@ public sealed class SessionManager
 
         switch (d[2])
         {
-            case Protocol.TypeHello when d.Length == Protocol.HelloSize:
+            case Protocol.TypeHello when d.Length is Protocol.HelloSize or Protocol.HelloSize + Protocol.HelloExtraSize:
                 return HandleHello(Protocol.ReadHello(d), from, nowMs, passwordAccepted);
 
             case Protocol.TypeInput when d.Length == Protocol.InputSize:
@@ -110,13 +116,16 @@ public sealed class SessionManager
             if (_failures.TryGetValue(from.Address, out var f) && f.LockedUntil > nowMs)
                 return Protocol.BuildWelcome(Protocol.WelcomeStatus.Locked, 0, parameters);
 
-            if (!passwordAccepted && hello.Pin != _pin)
+            bool pinRefused = !passwordAccepted && PasswordRequired?.Invoke() == true;
+            if (!passwordAccepted && (hello.Pin != _pin || pinRefused))
             {
                 int failures = (f.LockedUntil != 0 ? 0 : f.Failures) + 1;
                 _failures[from.Address] = failures >= MaxPinFailures ? (0, nowMs + LockoutMs) : (failures, 0);
                 AppLog.Warn(failures >= MaxPinFailures
                     ? $"Too many wrong PINs from {from.Address}. Locked out for {LockoutMs / 1000} seconds."
-                    : hello.Pin == Protocol.PasswordPin ? $"Wrong password from {from.Address}." : $"Wrong PIN from {from.Address}.");
+                    : hello.Pin == Protocol.PasswordPin ? $"Wrong password from {from.Address}."
+                    : pinRefused ? $"{from.Address} tried the PIN, but this PC has a password: only the password connects."
+                    : $"Wrong PIN from {from.Address}.");
                 return Protocol.BuildWelcome(Protocol.WelcomeStatus.BadPin, 0, parameters);
             }
 

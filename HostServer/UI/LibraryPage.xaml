@@ -118,6 +118,22 @@
                 <!-- Header: title and count, filters on the right -->
                 <DockPanel Margin="0,6,0,14">
                     <WrapPanel x:Name="FilterBar" DockPanel.Dock="Right" VerticalAlignment="Bottom">
+                        <!-- Sort: a small menu of orders; "Custom" is whatever order the posters were dragged into -->
+                        <Button x:Name="SortButton" Style="{StaticResource BarButton}" Click="OnSortClick" Margin="0,0,18,2" VerticalAlignment="Center"
+                                ToolTip="Sort your games, or drag posters to arrange them" AutomationProperties.Name="Sort games">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xE8CB;" FontFamily="{StaticResource Icons}" FontSize="13" Foreground="{StaticResource AccentText}" Margin="0,1,8,0" VerticalAlignment="Center" />
+                                <TextBlock x:Name="SortText" Text="Name A–Z" VerticalAlignment="Center" />
+                                <TextBlock Text="&#xE70D;" FontFamily="{StaticResource Icons}" FontSize="9" Foreground="{StaticResource Muted}" Margin="8,2,0,0" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <Popup x:Name="SortPopup" PlacementTarget="{Binding ElementName=SortButton}" Placement="Bottom" VerticalOffset="6" StaysOpen="False" AllowsTransparency="True"
+                               PopupAnimation="Fade" Closed="OnSortPopupClosed">
+                            <Border Background="{StaticResource CardRaised}" BorderBrush="{StaticResource RimStrong}" BorderThickness="1" CornerRadius="12" Padding="6" Margin="0,0,14,14" MinWidth="220">
+                                <Border.Effect><DropShadowEffect BlurRadius="22" ShadowDepth="6" Direction="270" Opacity="0.5" Color="Black" /></Border.Effect>
+                                <StackPanel x:Name="SortOptions" KeyboardNavigation.DirectionalNavigation="Cycle" />
+                            </Border>
+                        </Popup>
                         <RadioButton x:Name="AllTab" Style="{StaticResource FilterTab}" Content="All games" GroupName="Filter" IsChecked="True" Checked="OnFilterChanged" />
                         <RadioButton x:Name="FavoritesTab" Style="{StaticResource FilterTab}" Content="Favorites" GroupName="Filter" Checked="OnFilterChanged" />
                         <RadioButton x:Name="RecentTab" Style="{StaticResource FilterTab}" Content="Recently played" GroupName="Filter" Checked="OnFilterChanged" />
@@ -143,10 +159,10 @@
                         </Button>
                     </StackPanel>
                     <Grid x:Name="SearchArea" Width="260" HorizontalAlignment="Left" VerticalAlignment="Center">
-                        <TextBox x:Name="SearchBox" Padding="34,0,32,0" MinHeight="38" TextChanged="OnSearchChanged" PreviewKeyDown="OnSearchKeyDown"
+                        <TextBox x:Name="SearchBox" Padding="36,0,32,0" MinHeight="38" VerticalContentAlignment="Center" TextChanged="OnSearchChanged" PreviewKeyDown="OnSearchKeyDown"
                                  GotKeyboardFocus="OnSearchFocus" LostKeyboardFocus="OnSearchFocus" AutomationProperties.Name="Search games" />
-                        <TextBlock Text="&#xE721;" FontFamily="{StaticResource Icons}" Foreground="{StaticResource Muted}" FontSize="13" Margin="13,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False" />
-                        <TextBlock x:Name="SearchHint" Text="Search games" Foreground="{StaticResource Dim}" FontSize="13" Margin="35,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False" />
+                        <TextBlock Text="&#xE721;" FontFamily="{StaticResource Icons}" Foreground="{StaticResource Muted}" FontSize="13" Margin="14,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False" />
+                        <TextBlock x:Name="SearchHint" Text="Search games" Foreground="{StaticResource Dim}" FontSize="13" Margin="39,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False" />
                         <Button x:Name="ClearSearchButton" Style="{StaticResource Ghost}" HorizontalAlignment="Right" Margin="0,0,4,0" Padding="6" Visibility="Collapsed"
                                 Click="OnClearSearch" ToolTip="Clear search (Esc)" AutomationProperties.Name="Clear search" Focusable="False">
                             <TextBlock Text="&#xE711;" FontFamily="{StaticResource Icons}" FontSize="10" Foreground="{StaticResource Muted}" />
@@ -159,7 +175,7 @@
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition x:Name="HeroColumn" Width="3.4*" />
                         <ColumnDefinition x:Name="HeroGap" Width="26" />
-                        <ColumnDefinition Width="8.6*" />
+                        <ColumnDefinition x:Name="PosterColumn" Width="8.6*" />
                     </Grid.ColumnDefinitions>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
@@ -168,39 +184,119 @@
 
                     <!-- Hero, as in the mockup: just the selected game's name and actions on the page, no card or art
                          (the posters beside it carry the pictures). HeroCover stays for the code that frames it. -->
-                    <Border x:Name="HeroCard" Background="Transparent" VerticalAlignment="Center">
+                    <!-- Hero: the chosen game's name at the top, level with the first row of posters, and its actions at the
+                         bottom, level with the last visible row, with its facts between. No card or art: the posters carry the pictures. -->
+                    <Border x:Name="HeroCard" Background="Transparent" VerticalAlignment="Stretch">
                         <Grid>
-                            <Border x:Name="HeroCover" Visibility="Collapsed" />
-                            <StackPanel x:Name="HeroText" Margin="0,0,0,8">
-                                <TextBlock x:Name="HeroCaption" Text="READY FOR YOUR NEXT ADVENTURE" Style="{StaticResource Kicker}" />
-                                <TextBlock x:Name="HeroTitle" Foreground="{StaticResource Text}" FontSize="40" FontWeight="Bold" TextWrapping="Wrap" Margin="0,12,0,0" LineHeight="46" LineStackingStrategy="BlockLineHeight" MaxHeight="140" TextTrimming="CharacterEllipsis" />
-                                <TextBlock x:Name="HeroMeta" Foreground="{StaticResource Muted}" FontSize="14" Margin="0,14,0,0" TextTrimming="CharacterEllipsis" />
-                                <TextBlock Foreground="{StaticResource Text}" FontSize="15" Margin="0,18,0,0" Text="Your PC games. Your phone." />
-                                <TextBlock Foreground="{StaticResource Text}" FontSize="15" Margin="0,2,0,0" TextWrapping="Wrap" Text="Pick a game and make any screen your console." />
-                                <WrapPanel Margin="0,22,0,0">
-                                    <Button x:Name="HeroPlay" Style="{StaticResource Primary}" Click="OnPlay" MinHeight="46" Padding="18,0" Margin="0,0,10,8" AutomationProperties.Name="Play on PC">
-                                        <StackPanel Orientation="Horizontal">
-                                            <ContentControl x:Name="HeroPlayGlyph" Focusable="False" Margin="0,0,10,0" VerticalAlignment="Center" />
-                                            <TextBlock x:Name="HeroPlayText" Text="Play on PC" FontSize="14.5" VerticalAlignment="Center" />
+                            <!-- The chosen game's art as a soft glow of its colours behind the text, not a second copy of the poster -->
+                            <Grid x:Name="HeroArt" Margin="-24,-18,-10,-18" IsHitTestVisible="False">
+                                <Grid.OpacityMask>
+                                    <RadialGradientBrush Center="0.5,0.5" GradientOrigin="0.5,0.5" RadiusX="0.5" RadiusY="0.5">
+                                        <GradientStop Color="#FF000000" Offset="0" />
+                                        <GradientStop Color="#80000000" Offset="0.6" />
+                                        <GradientStop Color="#00000000" Offset="1" />
+                                    </RadialGradientBrush>
+                                </Grid.OpacityMask>
+                                <!-- Clipped inside, so the blur's spill doesn't widen the box the fade above is measured against -->
+                                <Grid ClipToBounds="True">
+                                <Border x:Name="HeroCover" Opacity="0.42" Margin="-40">
+                                    <Border.Effect>
+                                        <BlurEffect Radius="60" KernelType="Gaussian" RenderingBias="Performance" />
+                                    </Border.Effect>
+                                    <Border.CacheMode><BitmapCache RenderAtScale="0.5" /></Border.CacheMode>
+                                </Border>
+                                <Border>
+                                    <Border.Background>
+                                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                            <GradientStop Color="#00080C12" Offset="0.45" />
+                                            <GradientStop Color="#B3080C12" Offset="1" />
+                                        </LinearGradientBrush>
+                                    </Border.Background>
+                                </Border>
+                                </Grid>
+                            </Grid>
+                            <Grid x:Name="HeroText" Margin="0,0,0,2">
+                                <Grid.RenderTransform><TranslateTransform x:Name="HeroShift" /></Grid.RenderTransform>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition x:Name="HeroSpring" Height="*" MinHeight="22" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+                                <StackPanel>
+                                    <TextBlock x:Name="HeroCaption" Text="READY FOR YOUR NEXT ADVENTURE" Style="{StaticResource Kicker}" />
+                                    <TextBlock x:Name="HeroTitle" Foreground="{StaticResource Text}" FontSize="40" FontWeight="Bold" TextWrapping="NoWrap" Margin="0,12,0,0" LineHeight="46" LineStackingStrategy="BlockLineHeight" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock x:Name="HeroMeta" Foreground="{StaticResource Muted}" FontSize="14" Margin="0,14,0,0" TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+
+                                <!-- In the room between the name and the facts: this game's last week of play, then its details.
+                                     Each card shows only when it fits, so small windows keep just the essentials. -->
+                                <ui:FitStack x:Name="HeroExtra" Grid.Row="1" Margin="0,28,0,22" VerticalAlignment="Bottom" ClipToBounds="True" Spacing="14">
+                                    <Border x:Name="HeroWeek" CornerRadius="14" Background="#B3101821" BorderBrush="{StaticResource Rim}" BorderThickness="1" Padding="18,14,18,12">
+                                        <StackPanel>
+                                            <DockPanel>
+                                                <TextBlock x:Name="HeroWeekTotal" DockPanel.Dock="Right" Foreground="{StaticResource Text}" FontSize="13" FontWeight="SemiBold" />
+                                                <TextBlock Text="LAST 7 DAYS" Foreground="{StaticResource Dim}" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                            </DockPanel>
+                                            <UniformGrid x:Name="HeroWeekBars" Rows="1" Columns="7" Margin="0,12,0,0" />
                                         </StackPanel>
-                                    </Button>
-                                    <Button x:Name="HeroConnect" Click="OnOpenStream" MinHeight="46" Padding="18,0" Margin="0,0,0,8" AutomationProperties.Name="Connect phone">
-                                        <TextBlock x:Name="HeroConnectText" Text="Connect phone" FontSize="14.5" />
-                                    </Button>
-                                </WrapPanel>
-                            </StackPanel>
+                                    </Border>
+                                    <Border x:Name="HeroAbout" CornerRadius="14" Background="#B3101821" BorderBrush="{StaticResource Rim}" BorderThickness="1" Padding="18,6,18,6">
+                                        <StackPanel x:Name="HeroAboutRows" />
+                                    </Border>
+                                </ui:FitStack>
+
+                                <!-- Facts at a glance -->
+                                <Border x:Name="HeroFacts" Grid.Row="2" BorderBrush="{StaticResource Rim}" BorderThickness="0,1,0,1" Padding="0,14" Margin="0,0,0,22">
+                                    <UniformGrid Columns="3">
+                                        <StackPanel>
+                                            <TextBlock Text="PLAYTIME" Foreground="{StaticResource Dim}" FontSize="11" FontWeight="SemiBold" />
+                                            <TextBlock x:Name="HeroPlaytime" Foreground="{StaticResource Text}" FontSize="17" FontWeight="SemiBold" Margin="0,5,8,0" TextTrimming="CharacterEllipsis" />
+                                        </StackPanel>
+                                        <StackPanel>
+                                            <TextBlock Text="LAST PLAYED" Foreground="{StaticResource Dim}" FontSize="11" FontWeight="SemiBold" />
+                                            <TextBlock x:Name="HeroLastPlayed" Foreground="{StaticResource Text}" FontSize="17" FontWeight="SemiBold" Margin="0,5,8,0" TextTrimming="CharacterEllipsis" />
+                                        </StackPanel>
+                                        <StackPanel>
+                                            <TextBlock Text="FROM" Foreground="{StaticResource Dim}" FontSize="11" FontWeight="SemiBold" />
+                                            <TextBlock x:Name="HeroSource" Foreground="{StaticResource Text}" FontSize="17" FontWeight="SemiBold" Margin="0,5,0,0" TextTrimming="CharacterEllipsis" />
+                                        </StackPanel>
+                                    </UniformGrid>
+                                </Border>
+
+                                <StackPanel Grid.Row="3">
+                                    <TextBlock Foreground="{StaticResource Muted}" FontSize="14" TextWrapping="Wrap" Text="Your PC games. Your phone. Pick a game and make any screen your console." />
+                                    <TextBlock Foreground="{StaticResource Dim}" FontSize="12" Margin="0,8,0,0" TextWrapping="Wrap" Text="Click a game to choose it, click it again to open its page." />
+                                    <WrapPanel Margin="0,18,0,-8">
+                                        <Button x:Name="HeroPlay" Style="{StaticResource Primary}" Click="OnPlay" MinHeight="46" Padding="18,0" Margin="0,0,10,8" AutomationProperties.Name="Play on PC">
+                                            <StackPanel Orientation="Horizontal">
+                                                <ContentControl x:Name="HeroPlayGlyph" Focusable="False" Margin="0,0,10,0" VerticalAlignment="Center" />
+                                                <TextBlock x:Name="HeroPlayText" Text="Play on PC" FontSize="14.5" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Button>
+                                        <Button x:Name="HeroDetails" Click="OnShowDetail" MinHeight="46" Padding="18,0" Margin="0,0,10,8" AutomationProperties.Name="Game page">
+                                            <TextBlock Text="Game page" FontSize="14.5" />
+                                        </Button>
+                                        <Button x:Name="HeroConnect" Click="OnOpenStream" MinHeight="46" Padding="18,0" Margin="0,0,0,8" AutomationProperties.Name="Connect phone">
+                                            <TextBlock x:Name="HeroConnectText" Text="Connect phone" FontSize="14.5" />
+                                        </Button>
+                                    </WrapPanel>
+                                </StackPanel>
+                            </Grid>
                         </Grid>
                     </Border>
 
                     <Grid x:Name="GridArea" Grid.Column="2">
-                        <ListBox x:Name="GameList" Background="Transparent" BorderThickness="0" Padding="8" Margin="-8,-8,-8,0"
+                        <ListBox x:Name="GameList" Background="Transparent" BorderThickness="0" Padding="0" Margin="-14,-26,-14,-24"
                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled" ScrollViewer.CanContentScroll="False"
                                  KeyboardNavigation.DirectionalNavigation="Contained" AutomationProperties.Name="Games"
-                                 SelectionChanged="OnSelectionChanged" KeyDown="OnListKeyDown" MouseDoubleClick="OnListDoubleClick"
-                                 PreviewMouseLeftButtonUp="OnListClick" PreviewMouseWheel="OnListWheel">
+                                 SelectionChanged="OnSelectionChanged" KeyDown="OnListKeyDown" PreviewMouseLeftButtonDown="OnListPress" PreviewMouseLeftButtonUp="OnListRelease"
+                                 PreviewMouseMove="OnListMouseMove" AllowDrop="True" DragOver="OnListDragOver" Drop="OnListDrop"
+                                 PreviewMouseWheel="OnListWheel" ScrollViewer.ScrollChanged="OnGridScrolled" SizeChanged="OnGridSizeChanged">
                             <ListBox.ItemsPanel>
                                 <ItemsPanelTemplate>
-                                    <ui:AdaptiveTilePanel MinItemWidth="170" Spacing="18" MaxColumns="3" />
+                                    <!-- The room for a chosen poster's lift and glow is the panel's margin, inside the scroller, so it isn't clipped -->
+                                    <ui:AdaptiveTilePanel MinItemWidth="170" Spacing="18" MaxColumns="3" Margin="14,26,14,26" />
                                 </ItemsPanelTemplate>
                             </ListBox.ItemsPanel>
                             <ListBox.ItemContainerStyle>
@@ -208,30 +304,65 @@
                                     <Setter Property="FocusVisualStyle" Value="{x:Null}" />
                                     <Setter Property="Cursor" Value="Hand" />
                                     <Setter Property="AutomationProperties.Name" Value="{Binding Name}" />
+                                    <EventSetter Event="FrameworkElement.RequestBringIntoView" Handler="OnTileBringIntoView" />
                                     <Setter Property="Template">
                                         <Setter.Value>
                                             <ControlTemplate TargetType="ListBoxItem">
-                                                <Border x:Name="Ring" BorderThickness="2.5" BorderBrush="{StaticResource Rim}" CornerRadius="14" Background="{StaticResource Card}" RenderTransformOrigin="0.5,0.5" ClipToBounds="True">
-                                                    <Border.RenderTransform><ScaleTransform x:Name="Scale" ScaleX="1" ScaleY="1" /></Border.RenderTransform>
-                                                    <ContentPresenter />
-                                                </Border>
+                                                <!-- Hover lifts a poster a little; choosing one lifts it further, with a soft shadow and a mint ring that
+                                                     fade in. Separate transforms for each, so the two animations never fight. -->
+                                                <Grid RenderTransformOrigin="0.5,0.5">
+                                                    <Grid.RenderTransform>
+                                                        <TransformGroup>
+                                                            <ScaleTransform x:Name="HoverScale" />
+                                                            <ScaleTransform x:Name="SelectScale" />
+                                                            <TranslateTransform x:Name="HoverLift" />
+                                                            <TranslateTransform x:Name="SelectLift" />
+                                                        </TransformGroup>
+                                                    </Grid.RenderTransform>
+                                                    <Border x:Name="Shadow" CornerRadius="14" Background="{StaticResource Card}" Opacity="0" Margin="3">
+                                                        <Border.Effect><DropShadowEffect Color="Black" BlurRadius="30" ShadowDepth="10" Direction="270" Opacity="0.6" /></Border.Effect>
+                                                    </Border>
+                                                    <Border x:Name="Ring" BorderThickness="2.5" BorderBrush="{StaticResource Rim}" CornerRadius="14" Background="{StaticResource Card}" ClipToBounds="True">
+                                                        <ContentPresenter />
+                                                    </Border>
+                                                    <Border x:Name="Glow" BorderThickness="2.5" BorderBrush="{StaticResource Accent}" CornerRadius="14" Opacity="0" IsHitTestVisible="False" />
+                                                </Grid>
                                                 <ControlTemplate.Triggers>
                                                     <Trigger Property="IsMouseOver" Value="True">
                                                         <Setter TargetName="Ring" Property="BorderBrush" Value="{StaticResource RimStrong}" />
-                                                    </Trigger>
-                                                    <Trigger Property="IsSelected" Value="True">
-                                                        <Setter TargetName="Ring" Property="BorderBrush" Value="{StaticResource Accent}" />
-                                                        <Setter Property="Panel.ZIndex" Value="1" />
                                                         <Trigger.EnterActions>
                                                             <BeginStoryboard><Storyboard>
-                                                                <DoubleAnimation Storyboard.TargetName="Scale" Storyboard.TargetProperty="ScaleX" To="1.03" Duration="0:0:0.15" />
-                                                                <DoubleAnimation Storyboard.TargetName="Scale" Storyboard.TargetProperty="ScaleY" To="1.03" Duration="0:0:0.15" />
+                                                                <DoubleAnimation Storyboard.TargetName="HoverScale" Storyboard.TargetProperty="ScaleX" To="1.015" Duration="0:0:0.22" EasingFunction="{StaticResource HoverEase}" />
+                                                                <DoubleAnimation Storyboard.TargetName="HoverScale" Storyboard.TargetProperty="ScaleY" To="1.015" Duration="0:0:0.22" EasingFunction="{StaticResource HoverEase}" />
+                                                                <DoubleAnimation Storyboard.TargetName="HoverLift" Storyboard.TargetProperty="Y" To="-3" Duration="0:0:0.22" EasingFunction="{StaticResource HoverEase}" />
                                                             </Storyboard></BeginStoryboard>
                                                         </Trigger.EnterActions>
                                                         <Trigger.ExitActions>
                                                             <BeginStoryboard><Storyboard>
-                                                                <DoubleAnimation Storyboard.TargetName="Scale" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.15" />
-                                                                <DoubleAnimation Storyboard.TargetName="Scale" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.15" />
+                                                                <DoubleAnimation Storyboard.TargetName="HoverScale" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.3" EasingFunction="{StaticResource HoverEase}" />
+                                                                <DoubleAnimation Storyboard.TargetName="HoverScale" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.3" EasingFunction="{StaticResource HoverEase}" />
+                                                                <DoubleAnimation Storyboard.TargetName="HoverLift" Storyboard.TargetProperty="Y" To="0" Duration="0:0:0.3" EasingFunction="{StaticResource HoverEase}" />
+                                                            </Storyboard></BeginStoryboard>
+                                                        </Trigger.ExitActions>
+                                                    </Trigger>
+                                                    <Trigger Property="IsSelected" Value="True">
+                                                        <Setter Property="Panel.ZIndex" Value="1" />
+                                                        <Trigger.EnterActions>
+                                                            <BeginStoryboard><Storyboard>
+                                                                <DoubleAnimation Storyboard.TargetName="SelectScale" Storyboard.TargetProperty="ScaleX" To="1.03" Duration="0:0:0.28" EasingFunction="{StaticResource HoverEase}" />
+                                                                <DoubleAnimation Storyboard.TargetName="SelectScale" Storyboard.TargetProperty="ScaleY" To="1.03" Duration="0:0:0.28" EasingFunction="{StaticResource HoverEase}" />
+                                                                <DoubleAnimation Storyboard.TargetName="SelectLift" Storyboard.TargetProperty="Y" To="-4" Duration="0:0:0.28" EasingFunction="{StaticResource HoverEase}" />
+                                                                <DoubleAnimation Storyboard.TargetName="Glow" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.22" />
+                                                                <DoubleAnimation Storyboard.TargetName="Shadow" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.28" />
+                                                            </Storyboard></BeginStoryboard>
+                                                        </Trigger.EnterActions>
+                                                        <Trigger.ExitActions>
+                                                            <BeginStoryboard><Storyboard>
+                                                                <DoubleAnimation Storyboard.TargetName="SelectScale" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.3" EasingFunction="{StaticResource HoverEase}" />
+                                                                <DoubleAnimation Storyboard.TargetName="SelectScale" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.3" EasingFunction="{StaticResource HoverEase}" />
+                                                                <DoubleAnimation Storyboard.TargetName="SelectLift" Storyboard.TargetProperty="Y" To="0" Duration="0:0:0.3" EasingFunction="{StaticResource HoverEase}" />
+                                                                <DoubleAnimation Storyboard.TargetName="Glow" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.25" />
+                                                                <DoubleAnimation Storyboard.TargetName="Shadow" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.3" />
                                                             </Storyboard></BeginStoryboard>
                                                         </Trigger.ExitActions>
                                                     </Trigger>
@@ -240,7 +371,7 @@
                                                             <Condition Property="IsSelected" Value="True" />
                                                             <Condition Property="IsKeyboardFocused" Value="True" />
                                                         </MultiTrigger.Conditions>
-                                                        <Setter TargetName="Ring" Property="BorderBrush" Value="{StaticResource AccentHover}" />
+                                                        <Setter TargetName="Glow" Property="BorderBrush" Value="{StaticResource AccentHover}" />
                                                     </MultiTrigger>
                                                 </ControlTemplate.Triggers>
                                             </ControlTemplate>

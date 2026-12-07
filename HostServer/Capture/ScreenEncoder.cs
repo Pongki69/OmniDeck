@@ -12,7 +12,7 @@ public enum GpuEncoder { Nvenc, Amf }
 
 public sealed record CaptureSettings(
     string FfmpegPath, GpuEncoder Encoder, VideoCodec Codec,
-    int OutputIndex, int Width, int Height, int Fps, int BitrateMbps, LatencyProfile Profile = LatencyProfile.Balanced);
+    int OutputIndex, int Width, int Height, int Fps, int BitrateMbps, LatencyProfile Profile = LatencyProfile.Balanced, bool TenBit = false);
 
 /// <summary>
 /// DXGI Desktop Duplication (FFmpeg ddagrab) into an NVIDIA NVENC or AMD AMF encoder.
@@ -29,7 +29,7 @@ public static class EncoderSelector
     /// Encoder options tuned for no reordering and no lookahead on each vendor. The profile sets
     /// the rate-control buffer: one frame for the lowest latency, four for steadier quality.
     /// </summary>
-    public static string[] EncoderArgs(GpuEncoder e, VideoCodec c, int fps, int bitrateMbps, LatencyProfile profile = LatencyProfile.Balanced)
+    public static string[] EncoderArgs(GpuEncoder e, VideoCodec c, int fps, int bitrateMbps, LatencyProfile profile = LatencyProfile.Balanced, bool tenBit = false)
     {
         string rate = bitrateMbps.ToString(CultureInfo.InvariantCulture) + "M";
         int vbvFrames = profile switch { LatencyProfile.UltraLow => 1, LatencyProfile.HighQuality => 4, _ => 2 };
@@ -54,12 +54,17 @@ public static class EncoderSelector
             _ => new[] { "-usage", "ultralowlatency", "-quality", "speed", "-latency", "1", "-preanalysis", "0", "-vbaq", "0", "-async_depth", "1", "-forced_idr", "1" },
         };
 
-        return common.Concat(vendor).ToArray();
+        // 10-bit: the capture hands over P010 frames; HEVC also needs its Main 10 profile named.
+        string[] depth = !tenBit || c == VideoCodec.H264 ? Array.Empty<string>()
+            : c == VideoCodec.Hevc ? new[] { "-profile:v", "main10" }
+            : e == GpuEncoder.Amf ? new[] { "-bitdepth", "10" } : Array.Empty<string>();
+
+        return common.Concat(vendor).Concat(depth).ToArray();
     }
 
-    public static string CaptureGraph(int outputIndex, int fps, int width, int height) =>
+    public static string CaptureGraph(int outputIndex, int fps, int width, int height, bool tenBit = false) =>
         $"ddagrab=output_idx={outputIndex}:framerate={fps}:output_fmt=bgra:draw_mouse=1," +
-        $"hwdownload,format=bgra,scale={width}:{height}:flags=fast_bilinear,format=nv12";
+        $"hwdownload,format=bgra,scale={width}:{height}:flags=fast_bilinear,format={(tenBit ? "p010le" : "nv12")}";
 
     public static (int Width, int Height) FitToMaxHeight(int width, int height, int maxHeight)
     {
@@ -69,6 +74,13 @@ public static class EncoderSelector
             height = maxHeight;
         }
         return (width & ~1, height & ~1);
+    }
+
+    /// <summary>The largest size with the desktop's shape that fits in <paramref name="boxWidth"/> × <paramref name="boxHeight"/>, never larger than the desktop.</summary>
+    public static (int Width, int Height) FitToBox(int width, int height, int boxWidth, int boxHeight)
+    {
+        double scale = Math.Min(1.0, Math.Min(boxWidth / (double)width, boxHeight / (double)height));
+        return ((int)Math.Round(width * scale) & ~1, (int)Math.Round(height * scale) & ~1);
     }
 
     public sealed record Probe(GpuEncoder Encoder, int DesktopWidth, int DesktopHeight);
@@ -136,10 +148,10 @@ public sealed class ScreenEncoder
         var args = new List<string>
         {
             "-hide_banner", "-loglevel", "warning", "-nostats", "-nostdin",
-            "-f", "lavfi", "-i", EncoderSelector.CaptureGraph(s.OutputIndex, s.Fps, s.Width, s.Height),
+            "-f", "lavfi", "-i", EncoderSelector.CaptureGraph(s.OutputIndex, s.Fps, s.Width, s.Height, s.TenBit && s.Codec != VideoCodec.H264),
             "-an", "-fps_mode", "passthrough",
         };
-        args.AddRange(EncoderSelector.EncoderArgs(s.Encoder, s.Codec, s.Fps, s.BitrateMbps, s.Profile));
+        args.AddRange(EncoderSelector.EncoderArgs(s.Encoder, s.Codec, s.Fps, s.BitrateMbps, s.Profile, s.TenBit));
         // FFmpeg marks AV1-over-RTP experimental because its standard is still a draft.
         if (s.Codec == VideoCodec.Av1) args.AddRange(new[] { "-strict", "experimental" });
         args.AddRange(new[]

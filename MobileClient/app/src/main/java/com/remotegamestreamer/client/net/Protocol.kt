@@ -87,6 +87,10 @@ object Protocol {
     const val PREFS_OVERLAY_ON = 0x02
     const val PREFS_HAS_OPTIONS = 0x04
     const val PREFS_SMOOTH_PLAYBACK = 0x08
+    /** Prefs flags: this phone has its own overlay and one for the PC (bit 4); set the PC's (bit 6) to bit 5. */
+    const val PREFS_SEPARATE_OVERLAYS = 0x10
+    const val PREFS_PC_OVERLAY_ON = 0x20
+    const val PREFS_SET_PC_OVERLAY = 0x40
     private const val HEADER_SIZE = 4
 
     const val KEY_NONE = 0
@@ -153,11 +157,25 @@ object Protocol {
         val confirmWithB: Boolean? = null,
         /** Ask for video and audio on the control socket ([FEATURE_SINGLE_SOCKET]). */
         val singleSocket: Boolean = false,
-    )
+        /** A resolution of the player's own (both above 0): the PC fits its picture inside it, keeping its shape. */
+        val customWidth: Int = 0,
+        val customHeight: Int = 0,
+    ) {
+        val hasCustomResolution: Boolean get() = customWidth > 0 && customHeight > 0
+    }
 
     const val VIDEO_H264 = 0
     const val VIDEO_HEVC = 1
     const val VIDEO_AV1 = 2
+    /** HEVC and AV1 in 10 bits per colour: less banding. The PC's Welcome still says HEVC or AV1. */
+    const val VIDEO_HEVC_10 = 3
+    const val VIDEO_AV1_10 = 4
+
+    /** The codec the decoder needs for a VIDEO_* choice (10-bit is still HEVC or AV1). */
+    fun baseCodec(codec: Int) = when (codec) { VIDEO_HEVC_10 -> VIDEO_HEVC; VIDEO_AV1_10 -> VIDEO_AV1; else -> codec }
+
+    /** Extra bytes after the Hello, inside the encryption: customWidth u16 | customHeight u16 | reserved u32. */
+    const val HELLO_EXTRA_SIZE = 8
 
     /** Streaming modes, as the PC numbers them. */
     const val PROFILE_BALANCED = 0
@@ -167,6 +185,8 @@ object Protocol {
     private const val CODEC_H264: Byte = 1
     private const val CODEC_HEVC: Byte = 2
     private const val CODEC_AV1: Byte = 3
+    private const val CODEC_HEVC_10: Byte = 4
+    private const val CODEC_AV1_10: Byte = 5
 
     /** [audioPort] 0 tells the host not to send sound. */
     fun buildHello(pin: Int, videoPort: Int, audioPort: Int, request: StreamRequest): ByteArray =
@@ -178,7 +198,9 @@ object Protocol {
             putShort(request.maxHeight.toShort())
             put(request.fps.toByte())
             put(request.bitrateMbps.toByte())
-            put(when (request.codec) { VIDEO_HEVC -> CODEC_HEVC; VIDEO_AV1 -> CODEC_AV1; else -> CODEC_H264 })
+            put(when (request.codec) {
+                VIDEO_HEVC -> CODEC_HEVC; VIDEO_AV1 -> CODEC_AV1; VIDEO_HEVC_10 -> CODEC_HEVC_10; VIDEO_AV1_10 -> CODEC_AV1_10; else -> CODEC_H264
+            })
             put(request.profile.toByte())
             put((request.bitrateMbps shr 8).toByte()) // high byte: bitrates above 255 Mbps
             // Features this app understands, and which button confirms, so the PC's menus match this phone.
@@ -198,7 +220,14 @@ object Protocol {
      * [passwordKey], when given, follows the hello inside the encryption: the PC's access password
      * (see [AccessKey]) instead of the PIN. Then the hello's PIN field holds [PASSWORD_PIN].
      */
-    fun buildSecureHello(clientPublic: ByteArray, helloKey: ByteArray, hello: ByteArray, passwordKey: ByteArray? = null): ByteArray {
+    /** The custom resolution after the Hello: only for a request that has one, so older PCs never see it. */
+    fun buildHelloExtra(request: StreamRequest): ByteArray? = if (!request.hasCustomResolution) null else
+        buffer(HELLO_EXTRA_SIZE).apply {
+            putShort(request.customWidth.coerceIn(0, 65535).toShort())
+            putShort(request.customHeight.coerceIn(0, 65535).toShort())
+        }.array()
+
+    fun buildSecureHello(clientPublic: ByteArray, helloKey: ByteArray, hello: ByteArray, passwordKey: ByteArray? = null, extra: ByteArray? = null): ByteArray {
         val prefix = buffer(HEADER_SIZE + clientPublic.size).apply {
             putHeader(TYPE_SECURE_HELLO)
             put(clientPublic)
@@ -206,7 +235,8 @@ object Protocol {
         val cipher = Cipher.getInstance(StreamCipher.TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(helloKey, "AES"), GCMParameterSpec(StreamCipher.TAG_BITS, ByteArray(StreamCipher.NONCE_SIZE)))
         cipher.updateAAD(prefix)
-        return prefix + cipher.doFinal(if (passwordKey != null) hello + passwordKey else hello)
+        // Hello | extra (custom resolution) | password key: the PC tells them apart by length.
+        return prefix + cipher.doFinal(hello + (extra ?: ByteArray(0)) + (passwordKey ?: ByteArray(0)))
     }
 
     /** "Which OmniDeck PC has this ID?" ([id] 0: every OmniDeck PC that hears it). Padded to the reply's size. */
@@ -271,14 +301,17 @@ object Protocol {
         if (length == PONG_SIZE && hasHeader(d, length, TYPE_PONG)) ByteBuffer.wrap(d).order(ByteOrder.LITTLE_ENDIAN).getInt(4) else null
 
     /** [theme] is an index into the colours both apps share (OmniDeckAccent.choices). */
-    fun buildPrefs(token: Int, theme: Int, themeChanged: Boolean, overlay: Boolean? = null, smoothPlayback: Boolean? = null): ByteArray =
+    /** [pcOverlay]: the overlay on the PC's own screen; null leaves it as it's set there. */
+    fun buildPrefs(token: Int, theme: Int, themeChanged: Boolean, overlay: Boolean? = null, smoothPlayback: Boolean? = null,
+                   pcOverlay: Boolean? = null): ByteArray =
         buffer(PREFS_SIZE).apply {
             putHeader(TYPE_PREFS)
             putInt(token)
             put(theme.toByte())
             var flags = if (themeChanged) PREFS_THEME_CHANGED else 0
             if (overlay != null && smoothPlayback != null) {
-                flags = flags or PREFS_HAS_OPTIONS or (if (overlay) PREFS_OVERLAY_ON else 0) or (if (smoothPlayback) PREFS_SMOOTH_PLAYBACK else 0)
+                flags = flags or PREFS_HAS_OPTIONS or (if (overlay) PREFS_OVERLAY_ON else 0) or (if (smoothPlayback) PREFS_SMOOTH_PLAYBACK else 0) or
+                    PREFS_SEPARATE_OVERLAYS or (if (pcOverlay != null) PREFS_SET_PC_OVERLAY else 0) or (if (pcOverlay == true) PREFS_PC_OVERLAY_ON else 0)
             }
             put(flags.toByte())
         }.array()

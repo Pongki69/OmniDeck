@@ -97,8 +97,14 @@ class ConnectState {
     var launched by mutableIntStateOf(0)
 }
 
+/**
+ * What the prompt asks for. A PC with a password takes only the password (its PIN is turned off);
+ * a PC without one takes its PIN. [EITHER] is for a PC not seen yet, whose choice isn't known.
+ */
+private enum class PromptMode { PASSWORD, PIN, EITHER }
+
 /** The PC the password prompt is for. */
-private data class Asking(val target: String, val name: String)
+private data class Asking(val target: String, val name: String, val mode: PromptMode = PromptMode.EITHER)
 
 private const val MIN_PASSWORD = 6
 
@@ -117,7 +123,13 @@ fun ConnectionScreen(
     active: Boolean,
     onConnect: (target: String, secret: ConnectSecret) -> Unit,
     onSettings: () -> Unit,
+    /** The signed-in account's picture in the header: opens Settings on the Account page. */
+    onAccount: () -> Unit = onSettings,
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val account = remember { com.remotegamestreamer.client.cloud.CloudAccount(context) }
+    // Read again whenever the screen comes back, since Settings may have signed in or out.
+    val signedIn = remember(refreshKey) { account.user }
     var target by remember { mutableStateOf(initialTarget) }
     var asking by remember { mutableStateOf<Asking?>(null) }
     var saved by remember { mutableStateOf(settings.savedPcs()) }
@@ -125,18 +137,22 @@ fun ConnectionScreen(
     var nearby by remember { mutableStateOf<List<FoundPc>>(emptyList()) }
     var scanning by remember { mutableStateOf(false) }
     var rescan by remember { mutableIntStateOf(0) }
+    var found by remember { mutableStateOf<List<FoundPc>>(emptyList()) } // every PC that answered the last look
+    var renaming by remember { mutableStateOf<SavedPc?>(null) }
+    var profiling by remember { mutableStateOf<SavedPc?>(null) }
 
     LaunchedEffect(refreshKey) { saved = settings.savedPcs() }
     LaunchedEffect(active, rescan) {
         while (active) {
             scanning = true
-            val found = withContext(Dispatchers.IO) { PcFinder.find(0, settings.savedPcs().map { it.address }, timeoutMs = 1300) }
+            val answered = withContext(Dispatchers.IO) { PcFinder.find(0, settings.savedPcs().map { it.address }, timeoutMs = 1300) }
+            found = answered
             // A saved PC answering from a new address (the router gave it another one): follow it.
-            for (f in found) settings.savedPcs().firstOrNull { it.id != 0 && it.id == f.id && it.address != f.address }
-                ?.let { pc -> settings.updatePc(pc) { it.copy(address = f.address, name = f.name.ifBlank { it.name }) } }
+            for (f in answered) settings.savedPcs().firstOrNull { it.id != 0 && it.id == f.id && it.address != f.address }
+                ?.let { pc -> settings.updatePc(pc) { it.copy(address = f.address, name = if (it.renamed) it.name else f.name.ifBlank { it.name }) } }
             saved = settings.savedPcs()
-            online = saved.filter { pc -> found.any { pc.matches(it.id, it.address) } }.map { it.key }.toSet()
-            nearby = found.filter { f -> f.id != 0 && saved.none { it.matches(f.id, f.address) } }
+            online = saved.filter { pc -> answered.any { pc.matches(it.id, it.address) } }.map { it.key }.toSet()
+            nearby = answered.filter { f -> f.id != 0 && saved.none { it.matches(f.id, f.address) } }
             scanning = false
             delay(8_000)
         }
@@ -152,7 +168,15 @@ fun ConnectionScreen(
             onConnect(pc.address, ConnectSecret.Saved(pc))
             return
         }
-        asking = Asking(label, name)
+        // The PC says whether it has a password when it answers a look: ask for only what it takes.
+        val id = pc?.id?.takeIf { it != 0 } ?: AccessKey.parseId(label)
+        val seen = found.firstOrNull { f -> (id != null && f.id == id) || f.address == (pc?.address ?: label) }
+        val mode = when (seen?.hasPassword) {
+            true -> PromptMode.PASSWORD
+            false -> PromptMode.PIN
+            null -> PromptMode.EITHER
+        }
+        asking = Asking(label, name, mode)
     }
 
     /** The typed ID or address: a saved PC it names gets one tap; any other PC, the prompt. */
@@ -175,6 +199,13 @@ fun ConnectionScreen(
         ) {
             OmniDeckLockup(height = 30.dp, modifier = Modifier.semantics(mergeDescendants = true) { contentDescription = "OmniDeck" })
             Spacer(Modifier.weight(1f))
+            if (signedIn != null) {
+                Box(
+                    Modifier.size(52.dp).clip(CircleShape).clickable(onClick = onAccount)
+                        .semantics { contentDescription = "Signed in as ${signedIn.displayName ?: signedIn.email}" },
+                    contentAlignment = Alignment.Center,
+                ) { AccountAvatar(account, signedIn, 34.dp) }
+            }
             GlyphButton(Glyph.GEAR, "Settings", onSettings)
         }
 
@@ -232,8 +263,9 @@ fun ConnectionScreen(
                 onClick = { open(pc.label, pc.name, pc) },
                 onStar = { settings.updatePc(pc) { it.copy(favorite = !it.favorite) }; saved = settings.savedPcs() },
                 menu = { close ->
+                    DropdownMenuItem(text = { Text("Rename") }, onClick = { close(); renaming = pc })
+                    DropdownMenuItem(text = { Text(if (pc.profile?.isEmpty == false) "Stream profile ✓" else "Stream profile…") }, onClick = { close(); profiling = pc })
                     if (pc.hasPassword) {
-                        DropdownMenuItem(text = { Text("Connect with the PIN") }, onClick = { close(); open(pc.label, pc.name, null) })
                         DropdownMenuItem(text = { Text("Forget password") }, onClick = {
                             close(); settings.updatePc(pc) { it.copy(passwordKey = null) }; saved = settings.savedPcs()
                         })
@@ -275,9 +307,25 @@ fun ConnectionScreen(
         }
     }
 
+    renaming?.let { pc ->
+        RenameDialog(pc.name, onDismiss = { renaming = null }) { newName ->
+            settings.updatePc(pc) { it.copy(name = newName, renamed = true) }
+            saved = settings.savedPcs()
+            renaming = null
+        }
+    }
+    profiling?.let { pc ->
+        PcProfileDialog(settings, pc, onDismiss = { profiling = null }) { profile ->
+            settings.updatePc(pc) { it.copy(profile = profile.takeUnless { p -> p.isEmpty }) }
+            saved = settings.savedPcs()
+            profiling = null
+        }
+    }
+
     asking?.let { a ->
         PasswordPrompt(
             name = a.name,
+            mode = a.mode,
             busy = busy,
             error = state.error,
             onConnect = { code, remember -> state.error = null; onConnect(a.target, ConnectSecret.Code(code, remember)) },
@@ -287,12 +335,14 @@ fun ConnectionScreen(
 }
 
 /**
- * Asks for a PC's PIN or password, like RustDesk: one box for either, and "Remember password" so this phone
- * logs straight in next time. A PIN changes every time OmniDeck starts, so only a password can be remembered.
+ * Asks for a PC's password or its PIN, like RustDesk. A PC with a password takes only that, with "Remember
+ * password" so this phone logs straight in next time; a PC without one takes its 6-digit PIN, which changes
+ * every time OmniDeck starts, so it can't be remembered. A PC not seen yet gets one box for either.
  */
 @Composable
 private fun PasswordPrompt(
     name: String,
+    mode: PromptMode,
     busy: String?,
     error: String?,
     onConnect: (code: String, remember: Boolean) -> Unit,
@@ -301,7 +351,8 @@ private fun PasswordPrompt(
     var code by remember { mutableStateOf("") }
     var show by remember { mutableStateOf(false) }
     var rememberIt by remember { mutableStateOf(true) }
-    val canConnect = busy == null && code.length >= MIN_PASSWORD
+    val pinOnly = mode == PromptMode.PIN
+    val canConnect = busy == null && if (pinOnly) code.length == 6 else code.length >= MIN_PASSWORD
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Connect to $name", maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -309,26 +360,34 @@ private fun PasswordPrompt(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = code,
-                    onValueChange = { code = it.trim() },
+                    onValueChange = { code = if (pinOnly) it.filter(Char::isDigit).take(6) else it.trim() },
                     modifier = Modifier.fillMaxWidth(),
-                    label = { Text("PIN or password") },
-                    supportingText = { Text("The 6-digit PIN on the PC's screen, or the password set in Settings › Network") },
+                    label = { Text(when (mode) { PromptMode.PASSWORD -> "Password"; PromptMode.PIN -> "PIN"; PromptMode.EITHER -> "PIN or password" }) },
+                    supportingText = {
+                        Text(when (mode) {
+                            PromptMode.PASSWORD -> "The password set on the PC in Settings › Network"
+                            PromptMode.PIN -> "The 6-digit PIN on the PC's screen"
+                            PromptMode.EITHER -> "The password set on the PC, or the 6-digit PIN on its screen if it has no password"
+                        })
+                    },
                     singleLine = true,
                     enabled = busy == null,
                     visualTransformation = if (show) VisualTransformation.None else PasswordVisualTransformation(),
                     trailingIcon = { TextButton(onClick = { show = !show }) { Text(if (show) "Hide" else "Show") } },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Go),
-                    keyboardActions = KeyboardActions(onGo = { if (canConnect) onConnect(code, rememberIt) }),
+                    keyboardOptions = KeyboardOptions(keyboardType = if (pinOnly) KeyboardType.NumberPassword else KeyboardType.Password, imeAction = ImeAction.Go),
+                    keyboardActions = KeyboardActions(onGo = { if (canConnect) onConnect(code, rememberIt && !pinOnly) }),
                 )
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable(enabled = busy == null) { rememberIt = !rememberIt }) {
-                    Checkbox(checked = rememberIt, onCheckedChange = { rememberIt = it }, enabled = busy == null)
-                    Text("Remember password (log in with one tap)", style = MaterialTheme.typography.bodyMedium)
+                if (!pinOnly) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable(enabled = busy == null) { rememberIt = !rememberIt }) {
+                        Checkbox(checked = rememberIt, onCheckedChange = { rememberIt = it }, enabled = busy == null)
+                        Text("Remember password (always log in with one tap)", style = MaterialTheme.typography.bodyMedium)
+                    }
                 }
                 busy?.let { Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium) }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
             }
         },
-        confirmButton = { Button(onClick = { onConnect(code, rememberIt) }, enabled = canConnect) { Text("Connect") } },
+        confirmButton = { Button(onClick = { onConnect(code, rememberIt && !pinOnly) }, enabled = canConnect) { Text("Connect") } },
         dismissButton = { TextButton(onClick = onDismiss, enabled = busy == null) { Text("Cancel") } },
     )
 }

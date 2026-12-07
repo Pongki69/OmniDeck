@@ -63,7 +63,7 @@ class SessionClient(private val hostAddress: String, port: Int = 9050, private v
             sessionKeys = SessionKeys(secret, clientPublic, hostPublic)
             val hello = Protocol.buildHello(if (passwordKey != null) Protocol.PASSWORD_PIN else pin,
                 video.localPort, if (request.sound) audio.localPort else 0, request)
-            secureHello = Protocol.buildSecureHello(clientPublic, sessionKeys.helloKey, hello, passwordKey)
+            secureHello = Protocol.buildSecureHello(clientPublic, sessionKeys.helloKey, hello, passwordKey, Protocol.buildHelloExtra(request))
         } catch (_: GeneralSecurityException) {
             throw SessionException("The PC sent an invalid security key.")
         }

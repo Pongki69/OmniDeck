@@ -92,7 +92,7 @@ public sealed class HostEngine : IDisposable
     public event Action<Protocol.Hello>? PhoneRequested;
 
     /// <summary>The phone's performance overlay and playback settings, which the PC copies. Network thread; may repeat.</summary>
-    public event Action<bool, bool>? PhoneOptions;
+    public event Action<bool?, bool>? PhoneOptions;
 
     /// <summary>The phone's theme colour changed there, so the PC adopts it (index into the shared list). Network thread.</summary>
     public event Action<byte>? PhoneTheme;
@@ -102,6 +102,19 @@ public sealed class HostEngine : IDisposable
 
     /// <summary>How many theme colours both apps know (Mint, Sky, Violet, Rose, Coral, Gold, Lime).</summary>
     public const int ThemeCount = 7;
+
+    private volatile bool _exclusiveInput = true;
+
+    /// <summary>One input at a time: the phone's mouse or keyboard unplugs the virtual controller (see <see cref="VirtualPadManager.ExclusiveInput"/>).</summary>
+    public bool ExclusiveInput
+    {
+        get => _exclusiveInput;
+        set
+        {
+            _exclusiveInput = value;
+            if (_pad != null) _pad.ExclusiveInput = value;
+        }
+    }
 
     /// <summary>Whether the phone may use the PC's mouse and keyboard. Turning on takes effect at the next connection.</summary>
     public bool RemoteInputAllowed
@@ -173,7 +186,7 @@ public sealed class HostEngine : IDisposable
             VirtualPadManager? pad = null;
             if (!_options.NoPad)
             {
-                pad = new VirtualPadManager(_remoteInput);
+                pad = new VirtualPadManager(_remoteInput) { ExclusiveInput = _exclusiveInput };
                 try
                 {
                     pad.Initialize();
@@ -208,7 +221,8 @@ public sealed class HostEngine : IDisposable
 
             sessions.PrefsHandler = prefs =>
             {
-                if (prefs.Overlay is bool overlay && prefs.SmoothPlayback is bool smooth) PhoneOptions?.Invoke(overlay, smooth);
+                // Newer phones choose the PC's overlay on its own; older ones had one switch, which the PC copied.
+                if (prefs.Overlay is bool && prefs.SmoothPlayback is bool smooth) PhoneOptions?.Invoke(prefs.PcOverlayWanted, smooth);
                 if (prefs.ThemeChanged && prefs.Theme < ThemeCount)
                 {
                     PhoneTheme?.Invoke(prefs.Theme);
@@ -216,6 +230,7 @@ public sealed class HostEngine : IDisposable
                 }
                 return (byte)(PcTheme?.Invoke() ?? 0);
             };
+            sessions.PasswordRequired = () => Access?.Invoke()?.PasswordKey is { Length: > 0 };
             sessions.SessionStarted += OnSessionStarted;
             sessions.SessionEnded += OnSessionEnded;
             _sessions = sessions;
@@ -325,7 +340,7 @@ public sealed class HostEngine : IDisposable
         _secondsStreaming = 0;
         _sendErrorsAtStart = 0;
         var p = s.Parameters;
-        AppLog.Info($"Phone connected: {s.Control.Address} ({p.Width}x{p.Height}, {p.Fps} FPS, {p.BitrateMbps} Mbps, {p.Codec}, {p.Profile} mode, sound {(s.Audio.Port != 0 ? "on" : "off")})");
+        AppLog.Info($"Phone connected: {s.Control.Address} ({p.Width}x{p.Height}, {p.Fps} FPS, {p.BitrateMbps} Mbps, {p.Codec}{(p.TenBit ? " 10-bit" : "")}, {p.Profile} mode, sound {(s.Audio.Port != 0 ? "on" : "off")})");
         if (p.Codec != p.RequestedCodec)
             AppLog.Warn($"The phone asked for {p.RequestedCodec}, but this GPU can't encode it, so the stream uses {p.Codec}.");
 

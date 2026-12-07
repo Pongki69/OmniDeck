@@ -157,3 +157,31 @@ public class ConfirmButtonTests
         Assert.Equal(0x31, Protocol.BuildWelcome(Protocol.WelcomeStatus.Ok, 1, p with { ConfirmWithB = true })[7]);  // and 31 as B
     }
 }
+
+public class SeparateOverlayPrefsTests
+{
+    [Fact]
+    public void Older_phones_have_one_overlay_switch_which_the_pc_copies()
+    {
+        var p = Protocol.ReadPrefs(Protocol.BuildPrefs(7, 0, false, overlay: true, smoothPlayback: false));
+        Assert.False(p.SeparateOverlays);
+        Assert.True(p.PcOverlayWanted);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(null, null)] // "leave the PC's overlay as it is"
+    public void Newer_phones_set_the_pcs_overlay_on_its_own_or_leave_it(bool? pcOverlay, bool? expected)
+    {
+        var p = Protocol.ReadPrefs(Protocol.BuildPrefs(7, 0, false, overlay: true, smoothPlayback: true, separate: true, pcOverlay: pcOverlay));
+        Assert.True(p.SeparateOverlays);
+        Assert.Equal(expected, p.PcOverlayWanted);
+        Assert.True(p.Overlay); // the phone's own overlay is still reported, but no longer copied
+    }
+
+    [Fact]
+    public void Separate_overlay_bits_match_the_phone() =>
+        // Phone ProtocolTest pins the same byte: has options | smooth | separate | set PC overlay | PC overlay on.
+        Assert.Equal(0x04 | 0x08 | 0x10 | 0x40 | 0x20, Protocol.BuildPrefs(1, 0, false, false, true, true, true)[9]);
+}

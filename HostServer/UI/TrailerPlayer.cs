@@ -118,7 +118,7 @@ public sealed partial class TrailerPlayer : ContentControl
     {
         Stop();
         if (_source is not { } source) return;
-        var web = new WebView2CompositionControl { DefaultBackgroundColor = System.Drawing.Color.Black };
+        var web = new WebView2CompositionControl { DefaultBackgroundColor = System.Drawing.Color.Transparent };
         _web = web;
         Content = web;
         try
@@ -168,7 +168,7 @@ public sealed partial class TrailerPlayer : ContentControl
         <!doctype html>
         <html><head><meta charset="utf-8"><meta name="referrer" content="strict-origin-when-cross-origin">
         <style>
-        html,body{margin:0;height:100%;background:#000;overflow:hidden;position:relative}
+        html,body{margin:0;height:100%;background:transparent;overflow:hidden;position:relative}
         /* Taller than the frame and centred: the picture still fills it edge to edge, while YouTube's title bar,
            logo and "More videos" strip sit on the hidden top and bottom edges. No pointer, so no hover chrome.
            The frame is laid out at 4K size and scaled down to fit (see fit() below): YouTube picks the stream
@@ -179,6 +179,8 @@ public sealed partial class TrailerPlayer : ContentControl
         const q = new URLSearchParams(location.search);
         const v = q.get('v') || '', list = q.get('list') || '';
         const okV = /^[A-Za-z0-9_-]{11}$/.test(v), okL = /^[A-Za-z0-9_-]{2,64}$/.test(list);
+        // YouTube shows previous / pause / next buttons, with a thin line through them, over every embedded video
+        // for its first few seconds, whatever the player settings; an embed can't turn them off. They fade by themselves.
         const common = 'autoplay=1&loop=1&rel=0&playsinline=1&controls=0&disablekb=1&fs=0&iv_load_policy=3&cc_load_policy=0&vq=hd2160';
         const PlayerWidth = 3840; // device pixels YouTube should see: asks for its 4K stream, or the best below it
         function fit(f) {

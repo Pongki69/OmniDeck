@@ -546,13 +546,15 @@ public sealed class SettingsPage : UserControl
         pinRow.Value.Foreground = Forms.Res("AccentText");
         pinRow.Value.FontSize = 18;
         pinRow.Value.FontWeight = FontWeights.Bold;
-        pinRow.Button.IsEnabled = serving;
+        pinRow.Button.IsEnabled = serving && S.AccessPasswordKey == null;
         rows.Add(pinRow.Button);
         var connect = Forms.MenuCard("Connect your phone", "Enter these in the OmniDeck phone app.", rows.ToArray());
 
         var phone = Forms.MenuCard("Phone controls", "What the phone may do on this PC.",
-            Forms.ToggleRow("Mouse & keyboard", () => _app.Engine.RemoteInputAllowed, v => _app.Engine.RemoteInputAllowed = v,
-                "Lets the phone control this PC: turn on to log in, then off").Button);
+            Forms.ToggleRow("Mouse & keyboard", () => _app.Engine.RemoteInputAllowed, v => { _app.Engine.RemoteInputAllowed = v; S.PhoneMouseKeyboard = v; Save(); },
+                "Lets the phone control this PC: turn on to log in, then off").Button,
+            Forms.ToggleRow("One input at a time", () => S.ExclusiveInput, v => { S.ExclusiveInput = v; _app.Engine.ExclusiveInput = v; Save(); },
+                "Mouse or keyboard from the phone unplugs the virtual Xbox controller, and the controller brings it back, so games never see both").Button);
         var tips = Forms.Callout("",
             "Same Wi-Fi on both devices works out of the box. Away from home, install Tailscale on the PC and the phone and use the VPN address. " +
             "OmniDeck only listens on your private networks; Windows may ask once to allow it through the firewall.", Tone.Accent);
@@ -579,7 +581,7 @@ public sealed class SettingsPage : UserControl
             S.AccessPasswordKey = SecretVault.Protect(PcAccess.Derive(password, S.DeviceId));
             Save();
             box.Clear();
-            Toast.Show("Password saved. Phones that know it connect without the PIN.");
+            Toast.Show("Password saved. Phones now sign in with it; the PIN no longer works.");
             Dispatcher.BeginInvoke(() => ShowCategory(_current, focusContent: false));
         }
         box.KeyDown += (_, e) => { if (e.Key == System.Windows.Input.Key.Enter) Apply(); };
@@ -606,7 +608,7 @@ public sealed class SettingsPage : UserControl
         var rows = new List<UIElement>
         {
             Forms.Row("Password", new ContentControl { Content = Forms.Badge(has ? "On" : "Off", has ? Tone.Success : Tone.Neutral), Focusable = false, HorizontalAlignment = HorizontalAlignment.Right },
-                has ? "Your phone connects with one tap, no PIN" : "Without one, the phone needs the PIN each time"),
+                has ? "Phones sign in with the password only. The PIN is off" : "Without one, the phone needs the PIN each time"),
             editor,
         };
         if (has)
@@ -621,7 +623,7 @@ public sealed class SettingsPage : UserControl
             remove.HorizontalAlignment = HorizontalAlignment.Left;
             rows.Add(remove);
         }
-        var card = Forms.Card("Instant connect", "Like AnyDesk's unattended access: with a password, your phone reconnects from its list of PCs without a new PIN.", rows.ToArray());
+        var card = Forms.Card("Instant connect", "Like RustDesk's permanent password: with one set, phones sign in with the password only (and can remember it for one tap), and the one-time PIN is turned off.", rows.ToArray());
         card.Margin = new Thickness(0, 18, 0, 0);
         return card;
     }
@@ -647,7 +649,7 @@ public sealed class SettingsPage : UserControl
             Forms.MenuRow("Version", Version, () => CheckUpdatesRequested?.Invoke(), "", "Click to check for updates").Button,
             Forms.MenuRow("Diagnostics", "Export", () => ExportDiagnosticsRequested?.Invoke(), "→",
                 "Logs, settings and system details in one zip. Never the PIN or the PC's private key.").Button,
-            Forms.MenuRow("Support OmniDeck", "Donate", () => DonateWindow.Open(Window.GetWindow(this)), "♥",
+            Forms.MenuRow("Support OmniDeck", "Buy me a coffee", () => (Window.GetWindow(this) as MainWindow)?.ShowDonate(), "☕",
                 "Scan the QR code with GCash or any InstaPay app").Button);
 
         return Stack(Pair(Stack(startup, AccountCard()), Stack(playtime, about)));

@@ -69,6 +69,20 @@ class StatsJsonTest {
     }
 
     @Test
+    fun theSameGameOnTwoPcsOfOneAccountAddsUp() {
+        val desk = StatsGame("a1", "Halo", pcId = "111", pcName = "DESK", playtimeSeconds = 3600, sessionCount = 2)
+        val laptop = StatsGame("b7", "Halo", pcId = "222", pcName = "LAPTOP", playtimeSeconds = 1800, sessionCount = 1)
+        val stored = StatsJson.merge(emptyList(), listOf(desk, laptop))
+        assertEquals(2, stored.size) // kept apart, so a later fetch updates each PC's own entry
+        // Fetching again doesn't count anything twice.
+        assertEquals(2, StatsJson.merge(stored, listOf(desk, laptop)).size)
+        val shown = StatsJson.byGame(stored).single()
+        assertEquals(5400L, shown.seconds)
+        assertEquals(3, shown.sessionCount)
+        assertEquals("DESK + LAPTOP", shown.pcName)
+    }
+
+    @Test
     fun rejectsFilesThatArentStatsFiles() {
         assertThrows(StatsFileException::class.java) { StatsJson.read("not json") }
         assertThrows(StatsFileException::class.java) { StatsJson.read("""{"format":"other"}""") }

@@ -52,7 +52,7 @@ public sealed class DesktopAgent
         {
             try
             {
-                using var pipe = CreatePipe();
+                using var pipe = CreateServerPipe(HelperProtocol.PipeName(_session));
                 pipe.WaitForConnection();
                 if (!IsApprovedClient(pipe, out string? why))
                 {
@@ -76,7 +76,13 @@ public sealed class DesktopAgent
         }
     }
 
-    private NamedPipeServerStream CreatePipe()
+    /// <summary>
+    /// The agent's end of the pipe. It must be overlapped (asynchronous): the agent reads OmniDeck's requests
+    /// on one thread while another tells OmniDeck the desktop changed, and on a synchronous pipe handle
+    /// Windows holds that write until the pending read finishes. OmniDeck then never heard that a UAC prompt
+    /// was up and kept retrying its normal capture instead of switching to the helper.
+    /// </summary>
+    public static NamedPipeServerStream CreateServerPipe(string name)
     {
         // SYSTEM and administrators fully; the signed-in user may connect (the approval check comes next).
         var security = new PipeSecurity();
@@ -84,8 +90,8 @@ public sealed class DesktopAgent
         security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), PipeAccessRights.FullControl, AccessControlType.Allow));
         security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.InteractiveSid, null), PipeAccessRights.ReadWrite, AccessControlType.Allow));
         security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.NetworkSid, null), PipeAccessRights.FullControl, AccessControlType.Deny));
-        return NamedPipeServerStreamAcl.Create(HelperProtocol.PipeName(_session), PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
-            PipeOptions.None, 16 * 1024, 16 * 1024, security);
+        return NamedPipeServerStreamAcl.Create(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous, 16 * 1024, 16 * 1024, security);
     }
 
     private bool IsApprovedClient(NamedPipeServerStream pipe, out string? why)

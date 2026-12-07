@@ -9,6 +9,30 @@ namespace HostServer.Tests;
 
 public class HelperProtocolTests
 {
+    [Fact]
+    public async Task Agent_pipe_can_report_a_desktop_change_while_it_waits_for_a_request()
+    {
+        string name = "OmniDeck.Test." + Guid.NewGuid().ToString("N");
+        using var server = DesktopAgent.CreateServerPipe(name);
+        using var client = new System.IO.Pipes.NamedPipeClientStream(".", name, System.IO.Pipes.PipeDirection.InOut, System.IO.Pipes.PipeOptions.Asynchronous);
+        var accept = Task.Run(server.WaitForConnection);
+        client.Connect(2000);
+        await accept;
+
+        // The agent sits in a blocking read for OmniDeck's next request...
+        var pendingRead = Task.Run(() => server.Read(new byte[16], 0, 16));
+        await Task.Delay(100);
+
+        // ...while its desktop watcher writes. On a synchronous pipe this write never finished.
+        var write = Task.Run(() => { server.Write(new byte[] { 1, 2, 3 }); server.Flush(); });
+        Assert.Same(write, await Task.WhenAny(write, Task.Delay(2000)));
+
+        var got = new byte[3];
+        Assert.Equal(3, await client.ReadAsync(got));
+        client.Write(new byte[] { 9 });
+        Assert.Equal(1, await pendingRead.WaitAsync(TimeSpan.FromSeconds(2)));
+    }
+
     private static CaptureRequest Good() => new(GpuEncoder.Nvenc, VideoCodec.H264, 0, 1920, 1080, 60, 30, LatencyProfile.Balanced, 50000);
 
     [Fact]

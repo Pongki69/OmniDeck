@@ -69,10 +69,21 @@ public static class StartupRegistration
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string ValueName = "OmniDeck";
 
+    /// <summary>Where Task Manager's Startup tab (and Settings › Apps › Startup) records an entry being switched off.</summary>
+    private const string ApprovedKey = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+
     public static bool IsEnabled()
     {
         using var key = Registry.CurrentUser.OpenSubKey(RunKey);
-        return key?.GetValue(ValueName) is string;
+        return key?.GetValue(ValueName) is string && !DisabledByWindows();
+    }
+
+    /// <summary>True when the entry was turned off in Task Manager › Startup apps: Windows then skips it at sign-in.</summary>
+    public static bool DisabledByWindows()
+    {
+        using var key = Registry.CurrentUser.OpenSubKey(ApprovedKey);
+        // The first byte is 2 (or 6) when allowed, 3 (or 7) when switched off.
+        return key?.GetValue(ValueName) is byte[] { Length: > 0 } state && (state[0] & 1) == 1;
     }
 
     /// <summary>Adds or removes the entry. The entry always points at the running copy, so updates keep it valid.</summary>
@@ -84,7 +95,16 @@ public static class StartupRegistration
         {
             using var key = Registry.CurrentUser.CreateSubKey(RunKey);
             if (enabled && Environment.ProcessPath is { } exe && File.Exists(exe))
+            {
                 key.SetValue(ValueName, $"\"{exe}\"{(minimized ? " --tray" : "")}");
+                // Turning it on in OmniDeck also turns it back on where Windows lists startup apps.
+                if (DisabledByWindows())
+                {
+                    using var approved = Registry.CurrentUser.CreateSubKey(ApprovedKey);
+                    approved.SetValue(ValueName, new byte[] { 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, RegistryValueKind.Binary);
+                    AppLog.Info("Start with Windows was switched off in Windows' startup apps; switched it back on.");
+                }
+            }
             else
                 key.DeleteValue(ValueName, throwOnMissingValue: false);
         }

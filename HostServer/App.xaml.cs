@@ -17,6 +17,7 @@ public partial class App : Application
     private EventWaitHandle? _showSignal;
 
     [DllImport("winmm.dll")] private static extern uint timeBeginPeriod(uint ms);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern int RegisterApplicationRestart(string commandLine, int flags);
 
     // Before any XAML loads, so every animation, including the style storyboards, runs at the monitor's rate.
     static App() => UI.Motion.UseDisplayRate();
@@ -50,6 +51,13 @@ public partial class App : Application
             AppLog.Error($"Unexpected error: {args.Exception}");
             args.Handled = true;
         };
+        // Errors off the UI thread: write them down (a background task's error no longer ends the app).
+        AppDomain.CurrentDomain.UnhandledException += (_, args) => AppLog.Error($"Unexpected error (closing): {args.ExceptionObject}");
+        TaskScheduler.UnobservedTaskException += (_, args) =>
+        {
+            AppLog.Error($"Unexpected background error: {args.Exception}");
+            args.SetObserved();
+        };
 
         var options = HostOptions.Parse(e.Args);
         if (options == null)
@@ -63,6 +71,12 @@ public partial class App : Application
         _singleInstance = new Mutex(true, InstanceName, out bool isFirst);
         if (!isFirst)
         {
+            // Started hidden (at sign-in) while OmniDeck already runs: stay out of sight, don't open the window.
+            if (options.Tray)
+            {
+                Shutdown(0);
+                return;
+            }
             if (EventWaitHandle.TryOpenExisting(ShowSignalName, out var signal))
             {
                 signal.Set();
@@ -77,6 +91,14 @@ public partial class App : Application
         }
 
         timeBeginPeriod(1); // 1 ms sleep granularity for packet pacing
+
+        // Keep OmniDeck running: if it ever crashes or hangs (after its first minute), or Windows restarts for an
+        // update, Windows starts it again, hidden in the tray. Closing it on purpose (Quit) doesn't bring it back.
+        if (InstanceName == "OmniDeckHost")
+        {
+            try { RegisterApplicationRestart("--tray", 0); }
+            catch (Exception ex) when (ex is EntryPointNotFoundException or DllNotFoundException) { }
+        }
 
         // Watches for UAC prompts and the lock screen, and talks to the helper if it's installed.
         // A developer copy beside the installed one leaves the helper to the installed one: it takes one caller at a time.

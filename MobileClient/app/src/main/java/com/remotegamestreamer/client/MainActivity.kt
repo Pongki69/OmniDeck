@@ -44,6 +44,7 @@ class MainActivity : ComponentActivity() {
                     active = resumed,
                     onConnect = { target, secret -> connect(target, secret) },
                     onSettings = { startActivity(Intent(this, SettingsActivity::class.java)) },
+                    onAccount = { startActivity(Intent(this, SettingsActivity::class.java).putExtra(SettingsActivity.EXTRA_OPEN_ACCOUNT, true)) },
                 )
                 if (showIntro) SplashIntro(onFinished = { showIntro = false })
             }
@@ -92,27 +93,26 @@ class MainActivity : ComponentActivity() {
                 val address = found?.address ?: savedPc?.address ?: target
                 val pcId = found?.id ?: savedPc?.id ?: 0
                 val name = found?.name ?: savedPc?.name ?: address
-                // One box takes either: six digits may be the PIN, and anything long enough may be the password.
-                // Both are tried when it could be either (the password first if it's to be remembered).
+                // A PC with a password takes only the password; a PC without one takes only its PIN (like RustDesk).
+                // Only when the PC didn't say (an older OmniDeck) is what was typed tried as both.
                 var tryPin = false
                 var pin = 0
                 var tryPassword = false
                 val passwordKey: ByteArray? = when (secret) {
                     is ConnectSecret.Saved -> (secret.pc.passwordKeyBytes()
-                        ?: throw ConnectFailure("The saved password for $name couldn't be read. Tap ⋮ › Connect with the PIN, or enter the password again."))
+                        ?: throw ConnectFailure("The saved password for $name couldn't be read. Enter the password again."))
                         .also { tryPassword = true }
                     is ConnectSecret.Code -> {
                         val code = secret.code
-                        tryPin = code.length == 6 && code.all(Char::isDigit)
-                        if (tryPin) pin = code.toInt()
-                        // Only PCs new enough to have an ID take passwords; the lookup says whether one is set.
-                        tryPassword = code.length >= 6 && pcId != 0 && (found == null || found.hasPassword)
-                        if (!tryPin && !tryPassword) {
-                            throw ConnectFailure(
-                                if (pcId != 0 && found?.hasPassword == false) "$name has no password yet. Enter the 6-digit PIN shown on the PC."
-                                else "Enter the 6-digit PIN shown on the PC.",
-                            )
+                        val looksLikePin = code.length == 6 && code.all(Char::isDigit)
+                        when {
+                            found?.hasPassword == true -> tryPassword = true
+                            found != null || pcId == 0 -> tryPin = looksLikePin
+                            else -> { tryPin = looksLikePin; tryPassword = code.length >= 6 }
                         }
+                        if (tryPin) pin = code.toInt()
+                        if (!tryPin && !tryPassword) throw ConnectFailure("Enter the 6-digit PIN shown on the PC.")
+                        if (tryPassword && code.length < 6) throw ConnectFailure("$name's password has at least 6 characters.")
                         if (tryPassword) {
                             runOnUiThread { connectState.busy = "Checking…" }
                             AccessKey.derive(code, pcId)

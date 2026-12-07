@@ -325,6 +325,51 @@ public class SecureTransportTests
         return prefix.Concat(cipher).Concat(tag).ToArray();
     }
 
+    private static byte[] Sealed(byte[] plain)
+    {
+        var prefix = Convert.FromHexString("4F440901" + ClientPublic);
+        var cipher = new byte[plain.Length];
+        var tag = new byte[16];
+        using var aes = new System.Security.Cryptography.AesGcm(ClientKeys().HelloKey, 16);
+        aes.Encrypt(new byte[12], plain, cipher, tag, prefix);
+        return prefix.Concat(cipher).Concat(tag).ToArray();
+    }
+
+    private static readonly byte[] PinHelloPlain = Convert.FromHexString("4F44010140E2010028A029A038043C1E02000003"); // PIN 123456
+
+    [Fact]
+    public void With_a_password_set_the_right_pin_is_refused_and_only_the_password_connects()
+    {
+        var key = PcAccess.Derive("correct horse", DeviceId);
+        var (t, s) = HostWithAccess(key);
+        s.PasswordRequired = () => true;
+        var reply = t.HandleDatagram(Sealed(PinHelloPlain), Phone, 0)!;
+        Assert.Equal((byte)Protocol.WelcomeStatus.BadPin, Welcome(ClientKeys(), reply)[4]);
+        Assert.Null(s.Current);
+
+        reply = t.HandleDatagram(PasswordHello(key), Phone, 0)!;
+        Assert.Equal((byte)Protocol.WelcomeStatus.Ok, Welcome(ClientKeys(), reply)[4]);
+    }
+
+    [Fact]
+    public void A_custom_resolution_with_the_password_reaches_the_session()
+    {
+        var key = PcAccess.Derive("correct horse", DeviceId);
+        var (t, s) = HostWithAccess(key);
+        var extra = new byte[Protocol.HelloExtraSize];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(extra, 2400);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(extra.AsSpan(2), 1080);
+        var plain = Convert.FromHexString("4F440101FFFFFFFF28A029A038043C1E02000003").Concat(extra).Concat(key).ToArray();
+        var hello = Sealed(plain);
+        Assert.Equal(Protocol.SecureHelloExtraPasswordSize, hello.Length);
+        var reply = t.HandleDatagram(hello, Phone, 0)!;
+        Assert.Equal((byte)Protocol.WelcomeStatus.Ok, Welcome(ClientKeys(), reply)[4]);
+
+        var (open, openSessions) = HostWithAccess(null); // the extra alone, with the PIN
+        reply = open.HandleDatagram(Sealed(PinHelloPlain.Concat(extra).ToArray()), Phone, 0)!;
+        Assert.Equal((byte)Protocol.WelcomeStatus.Ok, Welcome(ClientKeys(), reply)[4]);
+    }
+
     [Fact]
     public void Password_key_derivation_matches_the_phone() =>
         // The same value is asserted by AccessKeyTest.kt.
@@ -824,8 +869,58 @@ public class StreamNegotiatorTests
     [Fact]
     public void Out_of_range_requests_are_clamped()
     {
-        var p = StreamNegotiator.Negotiate(Req(100, 255, 1000), D);
-        Assert.Equal((640, 360, 144, 300), (p.Width, p.Height, p.Fps, p.BitrateMbps));
+        var p = StreamNegotiator.Negotiate(Req(100, 255, 5000), D);
+        Assert.Equal((640, 360, 240, 1000), (p.Width, p.Height, p.Fps, p.BitrateMbps));
+    }
+
+    [Fact]
+    public void Frame_rates_up_to_240_and_bitrates_up_to_a_gigabit_pass_through()
+    {
+        var p = StreamNegotiator.Negotiate(Req(1080, 240, 1000), D);
+        Assert.Equal((240, 1000), (p.Fps, p.BitrateMbps));
+    }
+
+    [Theory]
+    [InlineData(2400, 1080, 1920, 1080)] // a phone-shaped box: the 16:9 picture fits by height
+    [InlineData(1280, 1024, 1280, 720)]  // a squarer box: fits by width
+    [InlineData(5000, 3000, 2560, 1440)] // never enlarged past the desktop
+    public void A_custom_resolution_keeps_the_pictures_shape_inside_it(int w, int h, int expectedW, int expectedH)
+    {
+        var p = StreamNegotiator.Negotiate(Req(720) with { CustomWidth = (ushort)w, CustomHeight = (ushort)h }, D);
+        Assert.Equal((expectedW, expectedH), (p.Width, p.Height));
+    }
+
+    [Fact]
+    public void The_custom_resolution_rides_after_the_hello_and_before_the_password()
+    {
+        var d = new byte[Protocol.HelloSize + Protocol.HelloExtraSize];
+        Protocol.WriteHeader(d, Protocol.TypeHello);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(d.AsSpan(Protocol.HelloSize), 2400);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(d.AsSpan(Protocol.HelloSize + 2), 1080);
+        var hello = Protocol.ReadHello(d);
+        Assert.Equal((2400, 1080), ((int)hello.CustomWidth, (int)hello.CustomHeight));
+        Assert.Equal(0, Protocol.ReadHello(d.AsSpan(0, Protocol.HelloSize)).CustomWidth);
+    }
+
+    [Theory]
+    [InlineData(Protocol.CodecHevc10, true, true, VideoCodec.Hevc, true)]
+    [InlineData(Protocol.CodecAv1_10, true, true, VideoCodec.Av1, true)]
+    [InlineData(Protocol.CodecHevc10, false, false, VideoCodec.H264, false)] // H.264 fallback is 8-bit
+    [InlineData(Protocol.CodecHevc, true, true, VideoCodec.Hevc, false)]
+    public void Ten_bit_codecs_ask_for_hevc_or_av1_in_ten_bits(byte codec, bool hevc, bool av1, VideoCodec expected, bool tenBit)
+    {
+        var p = StreamNegotiator.Negotiate(Req(codec: codec), D with { HevcAvailable = hevc, Av1Available = av1 });
+        Assert.Equal((expected, tenBit), (p.Codec, p.TenBit));
+    }
+
+    [Fact]
+    public void Ten_bit_capture_hands_the_encoder_p010_and_names_main10()
+    {
+        var args = ScreenEncoder.BuildArguments(new CaptureSettings("ffmpeg", GpuEncoder.Amf, VideoCodec.Hevc, 0, 1920, 1080, 60, 30, TenBit: true), 5000);
+        Assert.Contains(args, a => a.Contains("format=p010le"));
+        Assert.Contains("main10", args);
+        var av1 = ScreenEncoder.BuildArguments(new CaptureSettings("ffmpeg", GpuEncoder.Amf, VideoCodec.Av1, 0, 1920, 1080, 60, 30, TenBit: true), 5000);
+        Assert.Contains("-bitdepth", av1);
     }
 
     [Fact]

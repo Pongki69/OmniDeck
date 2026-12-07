@@ -246,4 +246,42 @@ public class LayoutMathTests
             File.Delete(path);
         }
     }
+
+    [Fact]
+    public void Custom_order_is_saved_and_unlisted_games_go_after()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"omnideck-library-{Guid.NewGuid():N}.json");
+        try
+        {
+            var lib = new GameLibrary(path);
+            foreach (var id in new[] { "a", "b", "c", "hidden" }) lib.Add(new GameEntry { Id = id, Name = id });
+            lib.Reorder(new[] { "c", "a", "b" });
+            var order = new GameLibrary(path).Snapshot().OrderBy(g => g.SortIndex).Select(g => g.Id).ToArray();
+            Assert.Equal(new[] { "c", "a", "b", "hidden" }, order);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+}
+
+public class ExclusiveInputTests
+{
+    [Fact]
+    public void An_idle_pad_with_a_little_stick_drift_counts_as_neutral()
+    {
+        var idle = new RemoteGameStreamer.Host.Network.ControllerStatePacket { ThumbLX = 1200, ThumbRY = -3000, LeftTrigger = 5 };
+        Assert.True(RemoteGameStreamer.Host.Driver.VirtualPadManager.IsNeutral(idle));
+    }
+
+    [Theory]
+    [InlineData(1, 0, 0)]       // a button
+    [InlineData(0, 20000, 0)]   // a stick pushed
+    [InlineData(0, 0, 200)]     // a trigger pulled
+    public void Any_real_controller_input_is_not_neutral(ushort buttons, short stick, byte trigger)
+    {
+        var p = new RemoteGameStreamer.Host.Network.ControllerStatePacket { Buttons = buttons, ThumbLX = stick, RightTrigger = trigger };
+        Assert.False(RemoteGameStreamer.Host.Driver.VirtualPadManager.IsNeutral(p));
+    }
 }

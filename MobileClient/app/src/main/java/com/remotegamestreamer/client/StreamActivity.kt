@@ -72,6 +72,17 @@ class StreamActivity : Activity() {
     @Volatile private var closing = false
     private var physicalR3WasDown = false
     private var editorOpen = false
+    /** This PC's own stream profile (connect screen › ⋮ › Stream profile), read fresh each time. */
+    private val pcProfile: PcProfile?
+        get() = settings.savedPcs().firstOrNull { it.matches(intent.getIntExtra(EXTRA_PC_ID, 0), intent.getStringExtra(EXTRA_HOST).orEmpty()) }?.profile
+    /** The controller layout preset this PC's profile uses, if it still exists. */
+    private fun profileLayoutPreset(): String? = pcProfile?.layoutPreset?.takeIf { settings.loadHudPreset(it) != null }
+    private fun profileLayout(): HudLayout = profileLayoutPreset()?.let { settings.loadHudPreset(it) } ?: settings.layout
+    /** Layout edits made over the stream go to the profile's preset when this PC uses one. */
+    private fun saveLayout(layout: HudLayout) {
+        val preset = profileLayoutPreset()
+        if (preset != null) settings.saveHudPreset(preset, layout) else settings.layout = layout
+    }
     /** [reconnectSettings] when Settings was opened over the stream. */
     private var settingsBefore: List<Any>? = null
     private var overlayView: TextView? = null
@@ -132,7 +143,7 @@ class StreamActivity : Activity() {
 
     /** Settings the PC only takes when a stream starts: changing one needs a reconnect. */
     private fun reconnectSettings() = listOf(
-        settings.maxHeight, settings.fps, settings.bitrateMbps, settings.videoCodec, settings.streamingMode,
+        settings.streamRequest(pcProfile).copy(confirmWithB = null),
         settings.sound, settings.stabilizedAudio, settings.singleSocket, settings.recordingMode,
     )
 
@@ -143,9 +154,10 @@ class StreamActivity : Activity() {
         hud.trackpadStyle = settings.trackpadStyle
         video.smoothPacing = pickSmoothPacing()
         audio?.setGainPercent(settings.streamVolumePercent)
-        keyboard?.measurePing = settings.performanceOverlay
-        if (settings.performanceOverlay && overlayView == null) startPerformanceOverlay()
-        if (!settings.performanceOverlay) overlayView?.let { streamRoot.removeView(it); overlayView = null }
+        val phoneOverlay = settings.phoneOverlayFor(pcProfile)
+        keyboard?.measurePing = phoneOverlay
+        if (phoneOverlay && overlayView == null) startPerformanceOverlay()
+        if (!phoneOverlay) overlayView?.let { streamRoot.removeView(it); overlayView = null }
         // Theme, overlay and playback go to the PC as well, as they do when the stream starts.
         syncPrefsWithPc()
     }
@@ -166,8 +178,10 @@ class StreamActivity : Activity() {
         // Theme colour: the one picked last wins, on whichever side it was picked.
         val names = OmniDeckAccent.choices.map { it.first }
         val mine = names.indexOf(settings.themeColor).coerceAtLeast(0)
-        // The PC also copies the performance overlay and playback (the phone always wins those).
-        sender.syncPrefs(mine, settings.themeColorPending, settings.performanceOverlay, settings.smoothPlayback) { theme ->
+        // The phone's overlay and the PC's are set separately; playback follows the phone.
+        val profile = pcProfile
+        sender.syncPrefs(mine, settings.themeColorPending, settings.phoneOverlayFor(profile), settings.smoothPlayback,
+            settings.pcOverlayFor(profile)) { theme ->
             val name = names.getOrNull(theme) ?: return@syncPrefs
             settings.syncThemeColor(name)
             runOnUiThread { OmniDeckAccent.select(name) }
@@ -203,7 +217,7 @@ class StreamActivity : Activity() {
         applyLiveSettings()
         if (settingsBefore != null && settingsBefore != reconnectSettings() && session != null) offerReconnect()
         settingsBefore = null
-        layoutModel.copyFrom(settings.layout)
+        layoutModel.copyFrom(profileLayout())
         hud.refreshLayout()
         hud.setCameraSensitivity(settings.cameraSensitivityPercent, settings.cameraSensitivityYPercent)
         video.setDisplayScale(settings.displayScalePercent)
@@ -224,7 +238,7 @@ class StreamActivity : Activity() {
         video = VideoRenderSurface(this).apply { onDecoderError = { fail(it) } }
         video.setDisplayScale(settings.displayScalePercent)
         video.setStretchToFill(settings.stretchToFill)
-        layoutModel = settings.layout
+        layoutModel = profileLayout()
         hud = TouchHudOverlay(this, layoutModel, settings.stickLocked, settings.cameraSensitivityPercent, settings.cameraSensitivityYPercent)
         hud.setTouchDragCameraEnabled(settings.touchDragCamera)
         hud.trackpadStyle = settings.trackpadStyle
@@ -278,7 +292,7 @@ class StreamActivity : Activity() {
         watchPhoneKeyboard()
         // The phone keyboard slides over the game instead of squashing the video.
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
-        if (settings.performanceOverlay) startPerformanceOverlay()
+        if (settings.phoneOverlayFor(pcProfile)) startPerformanceOverlay()
         hideSystemBars()
         acquireWifiLock()
 
@@ -292,7 +306,7 @@ class StreamActivity : Activity() {
         val passwordKey = intent.getByteArrayExtra(EXTRA_PASSWORD_KEY)
         try {
             val keyName = if (pcId != 0) "id:$pcId" else host
-            val request = settings.streamRequest()
+            val request = settings.streamRequest(pcProfile)
             // One box took the PIN or the password: try what was typed as each it could be, in order.
             val tryPin = intent.getBooleanExtra(EXTRA_TRY_PIN, passwordKey == null)
             val attempts = buildList<ByteArray?> {
@@ -321,9 +335,13 @@ class StreamActivity : Activity() {
                 if (passwordKey != null && intent.getBooleanExtra(EXTRA_SAVED_PASSWORD, false)) {
                     // The saved password no longer works (it was changed or removed on the PC): stop offering one tap.
                     settings.savedPcs().firstOrNull { it.matches(pcId, host) }?.let { pc -> settings.updatePc(pc) { it.copy(passwordKey = null) } }
-                    throw SessionException("This PC's password has changed. Enter the new one, or use the PIN.")
+                    throw SessionException("This PC's password has changed. Enter the new one.")
                 }
-                throw if (attempts.size > 1) WrongSecretException("Wrong PIN or password") else refused ?: SessionException("Connection failed")
+                throw when {
+                    attempts.size > 1 -> WrongSecretException("Wrong PIN or password")
+                    passwordKey != null -> WrongSecretException("Wrong password")
+                    else -> refused ?: SessionException("Connection failed")
+                }
             }
             val (client, welcome) = connected
             val wantedSave = intent.getBooleanExtra(EXTRA_SAVE_PASSWORD, false)
@@ -352,8 +370,9 @@ class StreamActivity : Activity() {
                     Toast.makeText(this, "The PC streams at ${welcome.fps} FPS, not your ${request.fps}: its stream profile " +
                         "or monitor sets the limit. Choose \"Phone decides\" on the PC to use yours.", Toast.LENGTH_LONG).show()
                 }
-                if (welcome.codec != request.codec) {
-                    val names = mapOf(Protocol.VIDEO_H264 to "H.264", Protocol.VIDEO_HEVC to "HEVC", Protocol.VIDEO_AV1 to "AV1")
+                if (welcome.codec != Protocol.baseCodec(request.codec)) {
+                    val names = mapOf(Protocol.VIDEO_H264 to "H.264", Protocol.VIDEO_HEVC to "HEVC", Protocol.VIDEO_AV1 to "AV1",
+                        Protocol.VIDEO_HEVC_10 to "HEVC 10-bit", Protocol.VIDEO_AV1_10 to "AV1 10-bit")
                     runOnUiThread {
                         Toast.makeText(this, "This PC's GPU can't encode ${names[request.codec]}, so the stream uses ${names[welcome.codec]}.", Toast.LENGTH_LONG).show()
                     }
@@ -381,7 +400,7 @@ class StreamActivity : Activity() {
                 keyboardAllowed = welcome.mouseEnabled
 
                 keyboard = KeyboardSender(client.controlIn, welcome.token, client.keys, ::onKeyboardResult).apply {
-                    measurePing = settings.performanceOverlay
+                    measurePing = settings.phoneOverlayFor(pcProfile)
                 }
                 syncPrefsWithPc()
                 keyBar.post {
@@ -540,6 +559,8 @@ class StreamActivity : Activity() {
     private fun updateKeyBar() {
         if (!::keyBar.isInitialized) return
         val show = keyboard != null && keyboardAllowed && (imeVisible || keyBar.pinned || pcKeysShown)
+        // Typing: clear the game controls off the picture, like Mouse mode does.
+        hud.keyboardMode = keyboard != null && keyboardAllowed && (imeVisible || pcKeysShown)
         val hudParams = hud.layoutParams as? FrameLayout.LayoutParams
         if (!show) {
             if (keyBar.visibility == View.VISIBLE) keyBar.releaseAll()
@@ -682,7 +703,7 @@ class StreamActivity : Activity() {
             text = "Done"
             AppUi.styleButton(this, primary = true)
             setOnClickListener {
-                settings.layout = layoutModel
+                saveLayout(layoutModel)
                 hud.setEditMode(false)
                 (liveLayoutTools?.parent as? FrameLayout)?.removeView(liveLayoutTools)
                 liveLayoutTools = null

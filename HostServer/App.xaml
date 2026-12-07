@@ -60,6 +60,8 @@
         <SolidColorBrush x:Key="Warning" Color="#F5C26B" />
         <SolidColorBrush x:Key="WarningSoft" Color="#1FF59E0B" />
         <SolidColorBrush x:Key="WarningText" Color="#FCD34D" />
+        <!-- A cup of coffee (24 x 24, drawn as strokes): the Donate button and its sheet -->
+        <Geometry x:Key="CoffeeGeometry">M4,9 H16 V14 A5,5 0 0 1 11,19 H9 A5,5 0 0 1 4,14 Z M16,10.5 H17.5 A2.25,2.25 0 0 1 17.5,15 H15.6 M2.5,21.5 H17.5 M8,2.5 C7,4 9,4.8 8,6.5 M12,2.5 C11,4 13,4.8 12,6.5</Geometry>
         <SolidColorBrush x:Key="Danger" Color="#FF5C7A" />
         <SolidColorBrush x:Key="DangerSoft" Color="#1FFF5C7A" />
         <SolidColorBrush x:Key="DangerText" Color="#FF8FA6" />
@@ -255,11 +257,56 @@
             <Setter Property="MinHeight" Value="24" />
         </Style>
 
-        <!-- Title-bar actions (Update, Quick menu): pill-coloured but full-size targets. -->
-        <Style x:Key="TitlePill" TargetType="Button" BasedOn="{StaticResource Pill}">
-            <Setter Property="FontSize" Value="13.5" />
-            <Setter Property="Padding" Value="16,0" />
-            <Setter Property="MinHeight" Value="38" />
+        <!-- Buttons inside the title-bar toolbar: no face of their own, a soft wash on hover, corners that sit
+             inside the toolbar's rounded edge. -->
+        <Style x:Key="BarButton" TargetType="Button">
+            <Setter Property="Foreground" Value="{StaticResource TabText}" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Padding" Value="13,0" />
+            <Setter Property="MinHeight" Value="34" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Grid>
+                            <Border x:Name="Face" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="8" />
+                            <Border x:Name="Wash" Background="{StaticResource CardRaised}" CornerRadius="8" Opacity="0" />
+                            <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True" />
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter Property="Foreground" Value="{StaticResource Text}" />
+                                <Trigger.EnterActions>
+                                    <BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="Wash" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.16" EasingFunction="{StaticResource HoverEase}" /></Storyboard></BeginStoryboard>
+                                </Trigger.EnterActions>
+                                <Trigger.ExitActions>
+                                    <BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="Wash" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.26" EasingFunction="{StaticResource HoverEase}" /></Storyboard></BeginStoryboard>
+                                </Trigger.ExitActions>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Face" Property="Opacity" Value="0.8" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Face" Property="BorderBrush" Value="{StaticResource Accent}" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.4" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- The one mint action in the toolbar: Update, when a new version is ready. -->
+        <Style x:Key="BarAccent" TargetType="Button" BasedOn="{StaticResource BarButton}">
+            <Setter Property="Background" Value="{StaticResource AccentSoft}" />
+            <Setter Property="BorderBrush" Value="{StaticResource AccentB59}" />
+            <Setter Property="Foreground" Value="{StaticResource AccentText}" />
         </Style>
 
         <!-- A full-width "label ...... value ›" row (Quick Menu, Settings). Focus fills it teal with a mint edge,
@@ -421,7 +468,9 @@
             <Setter Property="CaretBrush" Value="{StaticResource AccentHover}" />
             <Setter Property="SelectionBrush" Value="{StaticResource Accent}" />
             <Setter Property="FontSize" Value="13" />
-            <Setter Property="Padding" Value="10,0" />
+            <!-- The text box applies its Padding itself, inside PART_ContentHost; the template must not add it again
+                 (it once did, which put the cursor a padding's width to the right of any hint drawn over the box). -->
+            <Setter Property="Padding" Value="20,0" />
             <Setter Property="MinHeight" Value="{DynamicResource InputMinHeight}" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
             <Setter Property="FocusVisualStyle" Value="{x:Null}" />
@@ -429,7 +478,7 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="TextBox">
                         <Border x:Name="Face" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="{StaticResource TileRadius}">
-                            <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
+                            <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
@@ -523,11 +572,17 @@
 
         <!-- ============================== Scrollbars ================================ -->
 
+        <!-- Scrollbars stay out of the way: a faint 3 px line at rest, a 6 px bar once the pointer is over it. -->
         <ControlTemplate x:Key="ScrollThumb" TargetType="Thumb">
-            <Border x:Name="Bar" Background="{StaticResource RimStrong}" CornerRadius="3" Margin="2" />
+            <Border x:Name="Bar" Background="{StaticResource RimStrong}" CornerRadius="1.5" Margin="3.5" Opacity="0.45" />
             <ControlTemplate.Triggers>
+                <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=ScrollBar}}" Value="True">
+                    <Setter TargetName="Bar" Property="Margin" Value="2" />
+                    <Setter TargetName="Bar" Property="CornerRadius" Value="3" />
+                    <Setter TargetName="Bar" Property="Opacity" Value="1" />
+                </DataTrigger>
                 <Trigger Property="IsMouseOver" Value="True">
-                    <Setter TargetName="Bar" Property="Background" Value="#33414F" />
+                    <Setter TargetName="Bar" Property="Background" Value="#4A5D72" />
                 </Trigger>
                 <Trigger Property="IsDragging" Value="True">
                     <Setter TargetName="Bar" Property="Background" Value="{StaticResource Accent}" />

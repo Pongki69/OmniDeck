@@ -96,6 +96,8 @@ public sealed class GameEntry
 
     public bool Favorite { get; set; }
     public bool Hidden { get; set; }
+    /// <summary>Place in the library's custom order (dragged by the user); null until the first arrange.</summary>
+    public int? SortIndex { get; set; }
     public DateTime Added { get; set; } = DateTime.Now;
 
     public long PlaytimeSeconds { get; set; }
@@ -173,6 +175,15 @@ public sealed class GameLibrary
     public void Remove(string id) => Mutate(() => _games.RemoveAll(g => g.Id == id));
 
     /// <summary>Applies <paramref name="change"/> to the game with <paramref name="id"/> and saves.</summary>
+    /// <summary>Saves a custom order: each listed game gets its position. Games not listed keep theirs, after these.</summary>
+    public void Reorder(IReadOnlyList<string> ids) => Mutate(() =>
+    {
+        var place = new Dictionary<string, int>();
+        for (int i = 0; i < ids.Count; i++) place[ids[i]] = i;
+        foreach (var game in _games)
+            game.SortIndex = place.TryGetValue(game.Id, out int at) ? at : ids.Count + (game.SortIndex ?? 0);
+    });
+
     public void Update(string id, Action<GameEntry> change) => Mutate(() =>
     {
         var game = _games.FirstOrDefault(g => g.Id == id);

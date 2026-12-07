@@ -81,12 +81,14 @@ fun SettingsScreen(
     onCheckUpdates: () -> Unit,
     /** Shown above the list when Settings is open over a running stream. */
     liveNote: String? = null,
+    /** Start on the Account & stats page rather than the list. */
+    openAccount: Boolean = false,
 ) {
     // Bumped when several settings change at once, so every control re-reads its value.
     var revision by remember { mutableIntStateOf(0) }
     var confirmReset by remember { mutableStateOf(false) }
     // Like a phone's own Settings app: a list of areas, each opening its own page.
-    var page by rememberSaveable { mutableStateOf<String?>(null) }
+    var page by rememberSaveable { mutableStateOf<String?>(if (openAccount) PAGE_ACCOUNT else null) }
     BackHandler(enabled = page != null) { page = null }
 
     Scaffold(
@@ -125,9 +127,10 @@ fun SettingsScreen(
                                 Text(liveNote, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(start = 12.dp))
                             }
                         }
-                        val codecName = when (settings.videoCodec) { Protocol.VIDEO_HEVC -> "HEVC"; Protocol.VIDEO_AV1 -> "AV1"; else -> "H.264" }
+                        val codecName = codecShortName(settings.videoCodec)
+                        val resolution = if (settings.useCustomResolution) "${settings.customWidth}×${settings.customHeight}" else "${settings.maxHeight}p"
                         Group(null, width) {
-                            NavRow(SettingsIcon.VIDEO, PAGE_VIDEO, "${settings.maxHeight}p · ${settings.fps} FPS · ${settings.bitrateMbps} Mbps · $codecName") { page = PAGE_VIDEO }
+                            NavRow(SettingsIcon.VIDEO, PAGE_VIDEO, "$resolution · ${settings.fps} FPS · ${settings.bitrateMbps} Mbps · $codecName") { page = PAGE_VIDEO }
                             NavRow(SettingsIcon.AUDIO, PAGE_AUDIO, if (settings.sound) "On · ${settings.streamVolumePercent}% · ${if (settings.stabilizedAudio) "Stabilized" else "Minimal"}" else "Off") { page = PAGE_AUDIO }
                             NavRow(SettingsIcon.DISPLAY, PAGE_DISPLAY, "Touch mouse: ${if (settings.trackpadStyle) "Trackpad" else "Mouse"} · ${if (settings.confirmWithB) "B" else "A"} confirms") { page = PAGE_DISPLAY }
                             NavRow(SettingsIcon.LAYOUT, "Controller layout", "Move, resize, hide and map the on-screen controls", onClick = onEditLayout)
@@ -171,25 +174,18 @@ private fun VideoSection(settings: AppSettings, codecs: Set<Int>, modifier: Modi
             },
         )
         Divider()
-        Dropdown("Resolution", AppSettings.RESOLUTIONS.map { "${it}p" }, AppSettings.RESOLUTIONS.indexOf(settings.maxHeight).coerceAtLeast(0)) {
-            settings.maxHeight = AppSettings.RESOLUTIONS[it]
-        }
-        Dropdown("Frame rate", AppSettings.FRAME_RATES.map { "$it FPS" }, AppSettings.FRAME_RATES.indexOf(settings.fps).coerceAtLeast(0)) {
-            settings.fps = AppSettings.FRAME_RATES[it]
-        }
-        SliderRow("Bitrate", settings.bitrateMbps, AppSettings.MIN_BITRATE, AppSettings.MAX_BITRATE, { "$it Mbps" }) { settings.bitrateMbps = it }
-        Caption("Recommended: 20–50 Mbps on the same Wi-Fi, 8–15 Mbps on another network or VPN.")
+        ResolutionRow(settings)
+        SliderRow("Frame rate", settings.fps, AppSettings.MIN_FPS, AppSettings.MAX_FPS, { "$it FPS" }) { settings.fps = it }
+        Caption("Any rate up to 240. The PC sends at most as many frames as its monitor shows, and this phone shows at most its own screen's refresh rate.")
+        SliderRow("Bitrate", settings.bitrateMbps, AppSettings.MIN_BITRATE, AppSettings.MAX_BITRATE, ::bitrateText, curved = true) { settings.bitrateMbps = it }
+        Caption("Recommended: 20–50 Mbps on the same Wi-Fi, 8–15 Mbps on another network or VPN. Above about 150 Mbps you need a cable or Wi-Fi 6/7 right next to the router.")
 
-        val codecOptions = listOf(
-            Protocol.VIDEO_H264 to "H.264 · works with every PC",
-            Protocol.VIDEO_HEVC to "HEVC · sharper at low bitrate",
-            Protocol.VIDEO_AV1 to "AV1 · sharpest, needs a newer GPU",
-        ).filter { it.first in codecs }
+        val codecOptions = CODEC_CHOICES.filter { it.first in codecs }
         if (codecOptions.size > 1) {
             Dropdown("Video codec", codecOptions.map { it.second }, codecOptions.indexOfFirst { it.first == settings.videoCodec }.coerceAtLeast(0)) {
                 settings.videoCodec = codecOptions[it].first
             }
-            Caption("AV1 needs an NVIDIA RTX 40, AMD RX 7000, Intel Arc or newer GPU. If your PC can't encode your choice, it uses the best codec it can.")
+            Caption("AV1 needs an NVIDIA RTX 40, AMD RX 7000, Intel Arc or newer GPU. 10-bit removes colour banding in skies and shadows. If your PC can't encode your choice, it uses the best codec it can.")
         }
         Divider()
         Segmented("Playback", listOf("Smooth", "Lowest latency"), if (settings.smoothPlayback) 0 else 1) { settings.smoothPlayback = it == 0 }
@@ -197,9 +193,14 @@ private fun VideoSection(settings: AppSettings, codecs: Set<Int>, modifier: Modi
         SwitchRow("Recording mode", "Smoothest picture while you record the phone's screen: smooth playback, at most 60 FPS. Turns on by itself on Android 15 and newer.", settings.recordingMode) {
             settings.recordingMode = it
         }
-        SwitchRow("Performance overlay", "Show FPS, bitrate, decode time and ping while playing", settings.performanceOverlay) {
+        SwitchRow("Phone performance overlay", "Show FPS, bitrate, decode time and ping over the stream on this phone", settings.performanceOverlay) {
             settings.performanceOverlay = it
         }
+        val pcChoices = listOf(AppSettings.PC_OVERLAY_LEAVE, AppSettings.PC_OVERLAY_ON, AppSettings.PC_OVERLAY_OFF)
+        Segmented("PC performance overlay", listOf("Leave as the PC has it", "On", "Off"), pcChoices.indexOf(settings.pcOverlay).coerceAtLeast(0)) {
+            settings.pcOverlay = pcChoices[it]
+        }
+        Caption("The overlay on the PC's own screen, set when the stream starts. Separate from the phone's.")
     }
 }
 
@@ -215,6 +216,9 @@ private fun AudioSection(settings: AppSettings, modifier: Modifier) {
             settings.menuSounds = it
             UiSounds.refresh(context)
             if (it) UiSounds.play(context, UiSounds.Cue.SELECT)
+        }
+        SwitchRow("Startup sound", "The intro's music when OmniDeck opens. Plays at media volume, so it's heard in silent mode too.", settings.startupSound) {
+            settings.startupSound = it
         }
     }
 }
@@ -484,16 +488,21 @@ private fun Divider() = HorizontalDivider(color = MaterialTheme.colorScheme.outl
 
 /** A short list of choices: a row with the current one, opening a sheet of options from the bottom. */
 @Composable
-private fun Segmented(label: String, options: List<String>, selected: Int, onSelect: (Int) -> Unit) = ChoiceRow(label, options, selected, onSelect)
+private fun Segmented(label: String, options: List<String>, selected: Int, onSelect: (Int) -> Unit) = ChoiceRow(label, options, selected, onSelect = onSelect)
 
 /** A longer list of choices: the same row and sheet. */
 @Composable
-private fun Dropdown(label: String, options: List<String>, selected: Int, onSelect: (Int) -> Unit) = ChoiceRow(label, options, selected, onSelect)
+private fun Dropdown(label: String, options: List<String>, selected: Int, onSelect: (Int) -> Unit) = ChoiceRow(label, options, selected, onSelect = onSelect)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ChoiceRow(label: String, options: List<String>, selected: Int, onSelect: (Int) -> Unit) {
-    var current by remember { mutableIntStateOf(selected.coerceIn(options.indices)) }
+internal fun ChoiceRow(
+    label: String, options: List<String>, selected: Int,
+    /** The value in grey rather than the accent: for "follows another setting" choices. */
+    muted: Boolean = false,
+    onSelect: (Int) -> Unit,
+) {
+    var current by remember(selected, options.size) { mutableIntStateOf(selected.coerceIn(options.indices)) }
     var open by remember { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(RoundedCornerShape(12.dp)).clickable { open = true }.padding(vertical = 4.dp),
@@ -501,7 +510,8 @@ private fun ChoiceRow(label: String, options: List<String>, selected: Int, onSel
     ) {
         Column(Modifier.weight(1f).padding(end = 12.dp)) {
             Text(label, style = MaterialTheme.typography.bodyLarge)
-            Text(options[current], style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary, maxLines = 1,
+            Text(options[current], style = MaterialTheme.typography.bodyMedium,
+                color = if (muted) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary, maxLines = 1,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         }
         Chevron()
@@ -526,24 +536,109 @@ private fun ChoiceRow(label: String, options: List<String>, selected: Int, onSel
     }
 }
 
+/** The codecs this app can ask for, with a line on each. */
+internal val CODEC_CHOICES = listOf(
+    Protocol.VIDEO_H264 to "H.264 · works with every PC",
+    Protocol.VIDEO_HEVC to "HEVC · sharper at low bitrate",
+    Protocol.VIDEO_HEVC_10 to "HEVC 10-bit · no colour banding",
+    Protocol.VIDEO_AV1 to "AV1 · sharpest, needs a newer GPU",
+    Protocol.VIDEO_AV1_10 to "AV1 10-bit · sharpest, no banding",
+)
+
+internal fun codecShortName(codec: Int) = when (codec) {
+    Protocol.VIDEO_HEVC -> "HEVC"
+    Protocol.VIDEO_HEVC_10 -> "HEVC 10-bit"
+    Protocol.VIDEO_AV1 -> "AV1"
+    Protocol.VIDEO_AV1_10 -> "AV1 10-bit"
+    else -> "H.264"
+}
+
+internal fun bitrateText(mbps: Int) = if (mbps >= 1000) "1 Gbps" else "$mbps Mbps"
+
+/** Preset heights, or a width and height of the player's own. */
 @Composable
-private fun SliderRow(label: String, initial: Int, min: Int, max: Int, valueText: (Int) -> String, onChange: (Int) -> Unit) {
-    var current by remember { mutableIntStateOf(initial.coerceIn(min, max)) }
+private fun ResolutionRow(settings: AppSettings) {
+    val presets = AppSettings.RESOLUTIONS
+    var custom by remember { mutableStateOf(settings.useCustomResolution) }
+    var editing by remember { mutableStateOf(false) }
+    val options = presets.map { "${it}p" } + (if (custom) "Custom · ${settings.customWidth}×${settings.customHeight}" else "Custom…")
+    val selected = if (custom) presets.size else presets.indexOf(settings.maxHeight).coerceAtLeast(0)
+    ChoiceRow("Resolution", options, selected) {
+        if (it == presets.size) editing = true
+        else {
+            settings.maxHeight = presets[it]
+            settings.customWidth = 0
+            settings.customHeight = 0
+            custom = false
+        }
+    }
+    if (editing) CustomResolutionDialog(settings.customWidth, settings.customHeight, onDismiss = { editing = false }) { w, h ->
+        settings.customWidth = w
+        settings.customHeight = h
+        custom = true
+        editing = false
+    }
+}
+
+/** Two number boxes for a resolution of the player's own; the PC never stretches its picture to fit. */
+@Composable
+internal fun CustomResolutionDialog(width: Int, height: Int, onDismiss: () -> Unit, onSave: (Int, Int) -> Unit) {
+    var w by remember { mutableStateOf(if (width > 0) width.toString() else "") }
+    var h by remember { mutableStateOf(if (height > 0) height.toString() else "") }
+    val wv = w.toIntOrNull()
+    val hv = h.toIntOrNull()
+    val valid = wv != null && hv != null && wv in 320..7680 && hv in 240..4320
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Custom resolution") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    androidx.compose.material3.OutlinedTextField(w, { w = it.filter(Char::isDigit).take(4) }, Modifier.weight(1f), label = { Text("Width") }, singleLine = true,
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number))
+                    Text("×")
+                    androidx.compose.material3.OutlinedTextField(h, { h = it.filter(Char::isDigit).take(4) }, Modifier.weight(1f), label = { Text("Height") }, singleLine = true,
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number))
+                }
+                Caption("Up to 7680×4320. The PC fits its picture inside this size without stretching it, and never streams more pixels than its screen has. Your PC's own resolution doesn't change.")
+            }
+        },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = { onSave(wv!!, hv!!) }, enabled = valid) { Text("Use") } },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+/**
+ * [curved] spreads the low values over more of the track (5 to 1000 Mbps would otherwise put
+ * every useful Wi-Fi bitrate in the first tenth of it).
+ */
+@Composable
+internal fun SliderRow(label: String, initial: Int, min: Int, max: Int, valueText: (Int) -> String, curved: Boolean = false, onChange: (Int) -> Unit) {
+    var current by remember(initial) { mutableIntStateOf(initial.coerceIn(min, max)) }
+    val ratio = max.toDouble() / min.coerceAtLeast(1)
+    fun toPosition(v: Int) = if (curved) (Math.log(v.toDouble() / min.coerceAtLeast(1)) / Math.log(ratio)).toFloat() else v.toFloat()
+    fun fromPosition(p: Float): Int {
+        if (!curved) return p.toInt()
+        val raw = min.coerceAtLeast(1) * Math.pow(ratio, p.toDouble())
+        // Round to steps that read well: 1 below 50, 5 below 200, 10 below 500, then 50.
+        val step = when { raw < 50 -> 1; raw < 200 -> 5; raw < 500 -> 10; else -> 50 }
+        return (Math.round(raw / step) * step).toInt()
+    }
     Column {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text(label, style = MaterialTheme.typography.bodyLarge)
             Text(valueText(current), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
         }
-        Slider(value = current.toFloat(), onValueChange = {
-            current = it.toInt().coerceIn(min, max)
+        Slider(value = toPosition(current), onValueChange = {
+            current = fromPosition(it).coerceIn(min, max)
             onChange(current)
-        }, valueRange = min.toFloat()..max.toFloat())
+        }, valueRange = if (curved) 0f..1f else min.toFloat()..max.toFloat())
     }
 }
 
 @Composable
-private fun SwitchRow(label: String, description: String, initial: Boolean, onChange: (Boolean) -> Unit) {
-    var checked by remember { mutableStateOf(initial) }
+internal fun SwitchRow(label: String, description: String, initial: Boolean, onChange: (Boolean) -> Unit) {
+    var checked by remember(initial) { mutableStateOf(initial) }
     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(label, style = MaterialTheme.typography.bodyLarge)

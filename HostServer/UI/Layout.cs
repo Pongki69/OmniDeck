@@ -26,6 +26,22 @@ public sealed class AdaptiveTilePanel : Panel
         nameof(EvenRows), typeof(bool), typeof(AdaptiveTilePanel),
         new FrameworkPropertyMetadata(false, FrameworkPropertyMetadataOptions.AffectsMeasure));
 
+    /// <summary>
+    /// When above 0 (with <see cref="FitRows"/>), tiles shrink just enough that that many rows fit this height
+    /// exactly, so a row is never cut off at the bottom; the narrower grid stays centred. Set from code to the
+    /// visible height of the scroller.
+    /// </summary>
+    public static readonly DependencyProperty FitHeightProperty = DependencyProperty.Register(
+        nameof(FitHeight), typeof(double), typeof(AdaptiveTilePanel),
+        new FrameworkPropertyMetadata(0.0, FrameworkPropertyMetadataOptions.AffectsMeasure));
+
+    public static readonly DependencyProperty FitRowsProperty = DependencyProperty.Register(
+        nameof(FitRows), typeof(int), typeof(AdaptiveTilePanel),
+        new FrameworkPropertyMetadata(0, FrameworkPropertyMetadataOptions.AffectsMeasure));
+
+    public double FitHeight { get => (double)GetValue(FitHeightProperty); set => SetValue(FitHeightProperty, value); }
+    public int FitRows { get => (int)GetValue(FitRowsProperty); set => SetValue(FitRowsProperty, value); }
+
     public bool EvenRows { get => (bool)GetValue(EvenRowsProperty); set => SetValue(EvenRowsProperty, value); }
     public double MinItemWidth { get => (double)GetValue(MinItemWidthProperty); set => SetValue(MinItemWidthProperty, value); }
     public double Spacing { get => (double)GetValue(SpacingProperty); set => SetValue(SpacingProperty, value); }
@@ -33,10 +49,18 @@ public sealed class AdaptiveTilePanel : Panel
 
     private int _columns = 1;
     private double _itemWidth;
+    private double _offsetX;
     private readonly List<double> _rowHeights = new();
 
     /// <summary>Columns used by the last layout pass; handy for paging with a controller.</summary>
     public int Columns => _columns;
+
+    /// <summary>
+    /// With FitRows set: how wide the grid would be with its tiles exactly as big as the height allows, margin
+    /// included. A page can size the grid's column to this so no space is left beside the tiles.
+    /// </summary>
+    public double IdealWidth { get; private set; }
+    public event Action? IdealWidthChanged;
 
     protected override Size MeasureOverride(Size available)
     {
@@ -46,6 +70,39 @@ public sealed class AdaptiveTilePanel : Panel
             : available.Width;
         _columns = ColumnsFor(width, MinItemWidth, Spacing, MaxColumns, count, EvenRows);
         _itemWidth = Math.Max(0, (width - Spacing * (_columns - 1)) / _columns);
+        _offsetX = 0;
+        if (FitRows > 0 && FitHeight > 0 && count > 0 && _itemWidth > 0)
+        {
+            // The widest tile whose height still fits a row. Found by bisection rather than from the current width,
+            // so the answer doesn't depend on how wide the panel happens to be: a page that sizes the panel from
+            // IdealWidth would otherwise chase its own tail and the layout would jitter by a few pixels forever.
+            var probe = InternalChildren[0];
+            double rowHeight = (FitHeight - Spacing * (FitRows - 1)) / FitRows;
+            double HeightAt(double w) { probe.Measure(new Size(w, double.PositiveInfinity)); return probe.DesiredSize.Height; }
+            double lo = Math.Max(1, MinItemWidth * 0.6), hi = Math.Max(lo, rowHeight * 2);
+            if (HeightAt(lo) <= rowHeight)
+            {
+                while (HeightAt(hi) <= rowHeight && hi < 20000) { lo = hi; hi *= 2; }
+                while (hi - lo > 0.5)
+                {
+                    double mid = (lo + hi) / 2;
+                    if (HeightAt(mid) <= rowHeight) lo = mid; else hi = mid;
+                }
+            }
+            double fittedWidth = Math.Floor(lo);
+            int across = Math.Max(1, Math.Min(MaxColumns, count));
+            double ideal = across * fittedWidth + Spacing * (across - 1) + Margin.Left + Margin.Right;
+            if (Math.Abs(ideal - IdealWidth) > 1)
+            {
+                IdealWidth = ideal;
+                Dispatcher.BeginInvoke(() => IdealWidthChanged?.Invoke(), System.Windows.Threading.DispatcherPriority.Loaded);
+            }
+            if (fittedWidth < _itemWidth)
+            {
+                _offsetX = (_itemWidth - fittedWidth) * _columns / 2;
+                _itemWidth = fittedWidth;
+            }
+        }
 
         _rowHeights.Clear();
         for (int i = 0; i < count; i++)
@@ -77,7 +134,7 @@ public sealed class AdaptiveTilePanel : Panel
         {
             int row = i / _columns, col = i % _columns;
             if (col == 0 && row > 0) y += _rowHeights[row - 1] + Spacing;
-            double x = col * (_itemWidth + Spacing);
+            double x = _offsetX + col * (_itemWidth + Spacing);
             InternalChildren[i].Arrange(new Rect(x, y, _itemWidth, row < _rowHeights.Count ? _rowHeights[row] : 0));
         }
         return final;
@@ -193,5 +250,55 @@ public static class Toast
             Show("Couldn't copy. Another app is using the clipboard; try again.");
             return false;
         }
+    }
+}
+
+/// <summary>
+/// A vertical stack that shows only the children that fit, in order: the first that doesn't fit is left out, with
+/// everything after it. For optional cards in a space whose height depends on the window.
+/// </summary>
+public sealed class FitStack : Panel
+{
+    public static readonly DependencyProperty SpacingProperty = DependencyProperty.Register(
+        nameof(Spacing), typeof(double), typeof(FitStack), new FrameworkPropertyMetadata(14.0, FrameworkPropertyMetadataOptions.AffectsMeasure));
+
+    public double Spacing { get => (double)GetValue(SpacingProperty); set => SetValue(SpacingProperty, value); }
+
+    private int _shown;
+
+    protected override Size MeasureOverride(Size available)
+    {
+        double used = 0, width = 0;
+        _shown = 0;
+        foreach (UIElement child in InternalChildren)
+        {
+            child.Measure(new Size(available.Width, double.PositiveInfinity));
+            if (child.Visibility == Visibility.Collapsed) { _shown++; continue; }
+            double next = used + (used > 0 ? Spacing : 0) + child.DesiredSize.Height;
+            if (next > available.Height + 0.5) break;
+            used = next;
+            width = Math.Max(width, child.DesiredSize.Width);
+            _shown++;
+        }
+        return new Size(double.IsInfinity(available.Width) ? width : available.Width, used);
+    }
+
+    protected override Size ArrangeOverride(Size final)
+    {
+        double y = 0;
+        for (int i = 0; i < InternalChildren.Count; i++)
+        {
+            var child = InternalChildren[i];
+            if (i >= _shown)
+            {
+                child.Arrange(new Rect(0, -100000, final.Width, child.DesiredSize.Height)); // out of sight (the panel clips)
+                continue;
+            }
+            if (child.Visibility == Visibility.Collapsed) continue;
+            if (y > 0) y += Spacing;
+            child.Arrange(new Rect(0, y, final.Width, child.DesiredSize.Height));
+            y += child.DesiredSize.Height;
+        }
+        return final;
     }
 }

@@ -39,10 +39,36 @@ object UiSounds {
         else pending = cue to android.os.SystemClock.uptimeMillis()
     }
 
+    private var introPlayer: android.media.MediaPlayer? = null
+
+    /**
+     * The intro's soundtrack, through MediaPlayer at media volume: menu sounds use the system stream,
+     * which silent and vibrate mode mute, and SoundPool could drop a sound this long while it loads.
+     * Has its own switch ("Startup sound"), so turning menu sounds off doesn't silence it.
+     */
+    fun playIntro(context: Context) {
+        val app = context.applicationContext
+        if (!AppSettings(app).startupSound) return
+        runCatching {
+            val file = File(File(app.cacheDir, "ui-sounds").apply { mkdirs() }, "intro-v1.wav")
+            if (!file.exists()) file.writeBytes(render(Cue.INTRO))
+            introPlayer?.release()
+            introPlayer = android.media.MediaPlayer().apply {
+                setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+                setDataSource(file.path)
+                setOnCompletionListener { it.release(); if (introPlayer === it) introPlayer = null }
+                prepare()
+                start()
+            }
+        }
+    }
+
     /** Stops the cue playing now (the intro, when it's skipped). */
     fun stop() {
         pending = null
         if (lastStream != 0) pool?.stop(lastStream)
+        introPlayer?.let { runCatching { it.stop() }; it.release() }
+        introPlayer = null
     }
 
     /** Re-reads the "Menu sounds" setting (call after changing it). */

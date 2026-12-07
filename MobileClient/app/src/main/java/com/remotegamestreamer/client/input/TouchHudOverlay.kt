@@ -81,9 +81,16 @@ class TouchHudOverlay(
     private var rightStickActive = false
 
     private var touchpadMode = false
-    private var expandedDrawerId: String? = if (editMode) "more" else null
-    private var drawerOpen = editMode
-    private var menuExpansion = if (editMode) 1f else 0f
+    // Folders start closed, in the editor too: tap a folder button to see what's in it, as in a game.
+    private var expandedDrawerId: String? = null
+    private var drawerOpen = false
+    private var menuExpansion = 0f
+    /** Alignment guides shown while a control is dragged in the editor: x and y in pixels, or NaN. */
+    private var guideX = Float.NaN
+    private var guideY = Float.NaN
+    private var editDownX = 0f
+    private var editDownY = 0f
+    private var editMoved = false
     private var moreMenuAnimator: ValueAnimator? = null
     private var hudHidden = false
     @Volatile private var streamConnected = false
@@ -184,9 +191,9 @@ class TouchHudOverlay(
             menuExpansion = 0f
         } else {
             hudHidden = false
-            expandedDrawerId = "more"
-            drawerOpen = true
-            menuExpansion = 1f
+            expandedDrawerId = null
+            drawerOpen = false
+            menuExpansion = 0f
         }
         repositionDrawers()
         if (enabled) {
@@ -419,19 +426,34 @@ class TouchHudOverlay(
                     (launcher.spec.id == "more" && it.place.inMore && it.place.drawerId == null))
             }
             grouped.forEachIndexed { index, control ->
-                val row = index / 3 + 1
-                val column = index % 3
-                val directionX = if (launcher.place.fx >= .5f) -1f else 1f
-                val directionY = if (launcher.place.fy >= .5f) -1f else 1f
                 val stepX = launcher.radius + control.radius + 8f * density
                 val stepY = launcher.radius + control.radius + 8f * density
-                val targetX = (launcher.cx + directionX * column * stepX).coerceIn(control.radius, width - control.radius)
-                val targetY = (launcher.cy + directionY * row * stepY).coerceIn(control.radius, height - control.radius)
-                val expansion = when {
-                    editModeEnabled -> 1f
-                    expandedDrawerId == launcher.spec.id -> menuExpansion
-                    else -> 0f
-                }
+                val direction = launcher.place.openDirection
+                // Lines of up to 4 going the chosen way, the next line beside the first.
+                val (targetX, targetY) = when (direction) {
+                    HudLayout.OPEN_UP, HudLayout.OPEN_DOWN -> {
+                        val along = index % 4 + 1
+                        val across = index / 4
+                        val side = if (launcher.place.fx >= .5f) -1f else 1f
+                        val sign = if (direction == HudLayout.OPEN_UP) -1f else 1f
+                        (launcher.cx + side * across * stepX) to (launcher.cy + sign * along * stepY)
+                    }
+                    HudLayout.OPEN_LEFT, HudLayout.OPEN_RIGHT -> {
+                        val along = index % 4 + 1
+                        val across = index / 4
+                        val side = if (launcher.place.fy >= .5f) -1f else 1f
+                        val sign = if (direction == HudLayout.OPEN_LEFT) -1f else 1f
+                        (launcher.cx + sign * along * stepX) to (launcher.cy + side * across * stepY)
+                    }
+                    else -> {
+                        val row = index / 3 + 1
+                        val column = index % 3
+                        val directionX = if (launcher.place.fx >= .5f) -1f else 1f
+                        val directionY = if (launcher.place.fy >= .5f) -1f else 1f
+                        (launcher.cx + directionX * column * stepX) to (launcher.cy + directionY * row * stepY)
+                    }
+                }.let { (tx, ty) -> tx.coerceIn(control.radius, width - control.radius) to ty.coerceIn(control.radius, height - control.radius) }
+                val expansion = if (expandedDrawerId == launcher.spec.id) menuExpansion else 0f
                 control.cx = launcher.cx + (targetX - launcher.cx) * expansion
                 control.cy = launcher.cy + (targetY - launcher.cy) * expansion
             }
@@ -459,12 +481,36 @@ class TouchHudOverlay(
         }
     }
 
+    /**
+     * True while the phone's keyboard or the PC keys bar is open (set by the stream screen). Like Mouse mode, it
+     * clears the game controls away so the picture is easy to see; see [pcFocus].
+     */
+    var keyboardMode = false
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
+
+    /** Mouse mode or keyboard open: only the mouse, keyboard and PC keys buttons (and the folder holding them) stay. */
+    private val pcFocus get() = (touchpadMode || keyboardMode) && !editModeEnabled
+
+    private fun drawerOf(c: Control) = c.place.drawerId ?: if (c.place.inMore) "more" else null
+
+    private fun holdsPcControl(drawerId: String) = buttons.any { it.spec.kind in PC_KINDS && drawerOf(it) == drawerId }
+
+    /** In [pcFocus]: the PC buttons, the folder they're in, and what else that folder holds (it still opens as usual). */
+    private fun keptForPc(c: Control) = c.spec.kind in PC_KINDS ||
+        (c.spec.kind == ControlKind.GROUP_TOGGLE && holdsPcControl(c.spec.id)) ||
+        drawerOf(c)?.let(::holdsPcControl) == true
+
     private fun isShown(c: Control) = when {
         hudHidden && c.spec.id != "hud" -> false
+        pcFocus && !keptForPc(c) -> false
         c.spec.kind == ControlKind.RIGHT_STICK -> !touchDragCameraEnabled
         c.spec.kind == ControlKind.GROUP_TOGGLE -> true
         // Mouse and Keyboard always show; if the PC hasn't allowed them, tapping says how to.
-        c.place.drawerId != null || c.place.inMore -> editModeEnabled || (expandedDrawerId == (c.place.drawerId ?: "more") && menuExpansion > .02f)
+        c.place.drawerId != null || c.place.inMore -> expandedDrawerId == (c.place.drawerId ?: "more") && menuExpansion > .02f
         else -> true
     }
 
@@ -766,6 +812,9 @@ class TouchHudOverlay(
                     return true
                 }
                 resizeGesture = false
+                editDownX = x
+                editDownY = y
+                editMoved = false
                 val c = controls
                     .filter { isShown(it) && hypot(x - it.cx, y - it.cy) <= maxOf(it.radius, MIN_EDIT_GRAB_DP * density) }
                     .minByOrNull { hypot(x - it.cx, y - it.cy) }
@@ -787,19 +836,78 @@ class TouchHudOverlay(
                         val distance = hypot(x - it.cx, y - it.cy)
                         layout.resize(it.spec.id, resizeStartScale * distance / resizeStartDistance - it.place.scale)
                         place(it)
-                    } else {
-                        layout.move(it.spec.id, (x - grabDx) / width, (y - grabDy) / height)
+                    } else if (editMoved || hypot(x - editDownX, y - editDownY) > EDIT_TAP_SLOP_DP * density) {
+                        editMoved = true
+                        val (sx, sy) = snap(it, x - grabDx, y - grabDy)
+                        layout.move(it.spec.id, sx / width, sy / height)
                         place(it)
                     }
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                // A tap (no drag) on a folder button opens or closes it, as it does in a game.
+                val tapped = selected
+                if (e.actionMasked == MotionEvent.ACTION_UP && !editMoved && !resizeGesture && !screenResizeGesture &&
+                    tapped != null && tapped.spec.kind == ControlKind.GROUP_TOGGLE) {
+                    val open = !(drawerOpen && expandedDrawerId == tapped.spec.id)
+                    expandedDrawerId = if (open) tapped.spec.id else null
+                    drawerOpen = open
+                    menuExpansion = if (open) 1f else 0f
+                    repositionDrawers()
+                }
                 resizeGesture = false
                 screenResizeGesture = false
+                guideX = Float.NaN
+                guideY = Float.NaN
             }
         }
         invalidate()
         return true
+    }
+
+    /**
+     * Free movement, with a light pull onto lines through other controls' centres and the screen's middle
+     * when the dragged control comes within a few dp of one; the line shows while it holds.
+     */
+    private fun snap(control: Control, x: Float, y: Float): Pair<Float, Float> {
+        val reach = SNAP_DP * density
+        val others = controls.filter { it !== control && isShown(it) && it.place.visible }
+        val xs = others.map { it.cx } + (width / 2f)
+        val ys = others.map { it.cy } + (height / 2f)
+        val nearX = xs.minByOrNull { kotlin.math.abs(it - x) }?.takeIf { kotlin.math.abs(it - x) <= reach }
+        val nearY = ys.minByOrNull { kotlin.math.abs(it - y) }?.takeIf { kotlin.math.abs(it - y) <= reach }
+        guideX = nearX ?: Float.NaN
+        guideY = nearY ?: Float.NaN
+        return (nearX ?: x) to (nearY ?: y)
+    }
+
+    private val guidePaint by lazy {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(200, 0, 200, 255)
+            style = Paint.Style.STROKE
+            strokeWidth = 1.5f * density
+            pathEffect = android.graphics.DashPathEffect(floatArrayOf(6f * density, 4f * density), 0f)
+        }
+    }
+
+    private fun drawGuides(canvas: Canvas) {
+        if (!guideX.isNaN()) canvas.drawLine(guideX, 0f, guideX, height.toFloat(), guidePaint)
+        if (!guideY.isNaN()) canvas.drawLine(0f, guideY, width.toFloat(), guideY, guidePaint)
+    }
+
+    /** The selected folder button's open direction (HudLayout.OPEN_*). */
+    fun selectedOpenDirection(): Int = selected?.place?.openDirection ?: HudLayout.OPEN_AUTO
+
+    fun setSelectedOpenDirection(direction: Int) {
+        val c = selected ?: return
+        if (c.spec.kind != ControlKind.GROUP_TOGGLE) return
+        c.place.openDirection = direction.coerceIn(HudLayout.OPEN_AUTO, HudLayout.OPEN_RIGHT)
+        // Show the folder open so the new direction can be seen.
+        expandedDrawerId = c.spec.id
+        drawerOpen = true
+        menuExpansion = 1f
+        repositionDrawers()
+        invalidate()
     }
 
     private fun isOnResizeHandle(control: Control, x: Float, y: Float): Boolean {
@@ -973,12 +1081,26 @@ class TouchHudOverlay(
         if (editModeEnabled && drawControllerPreview) {
             if (previewScene == HudPreviewScene.CONTROLLER) drawControllerBody(canvas) else drawGameScreenPreview(canvas)
         }
+        if (editModeEnabled) drawGuides(canvas)
         for (b in buttons) {
             if (!isShown(b) || !b.place.visible) continue
             if (b.spec.kind == ControlKind.RIGHT_STICK) continue
 
             if (b.spec.kind == ControlKind.HUD_TOGGLE) {
-                drawHudVisibilityIcon(canvas, b, if (!editModeEnabled && streamConnected) hudToggleAlpha else 1f)
+                // Its own colour, shape, opacity and ring, like every other button; it still fades out in play.
+                val fade = if (!editModeEnabled && streamConnected) hudToggleAlpha else 1f
+                if (fade > 0f) {
+                    val color = b.place.color
+                    fill.color = Color.argb((alpha(50, b.place.opacity) * fade).toInt(), Color.red(color), Color.green(color), Color.blue(color))
+                    when (b.place.shape) {
+                        1 -> canvas.drawRect(b.cx - b.radius, b.cy - b.radius, b.cx + b.radius, b.cy + b.radius, fill)
+                        2 -> canvas.drawRoundRect(RectF(b.cx - b.radius, b.cy - b.radius, b.cx + b.radius, b.cy + b.radius), b.radius * .35f, b.radius * .35f, fill)
+                        else -> canvas.drawCircle(b.cx, b.cy, b.radius, fill)
+                    }
+                    if (b === selected) canvas.drawCircle(b.cx, b.cy, b.radius, selectionRing)
+                    else drawRing(canvas, b.cx, b.cy, b.radius, (b.place.opacity * fade).toInt())
+                }
+                drawHudVisibilityIcon(canvas, b, fade)
                 if (editModeEnabled && b === selected) drawResizeHandles(canvas, b)
                 continue
             }
@@ -1034,7 +1156,7 @@ class TouchHudOverlay(
             }
         }
 
-        if (!hudHidden && !touchDragCameraEnabled && rightStick.place.visible) drawRightStick(canvas)
+        if (!hudHidden && !pcFocus && !touchDragCameraEnabled && rightStick.place.visible) drawRightStick(canvas)
 
         if (touchpadMode) {
             canvas.drawText(
@@ -1048,7 +1170,7 @@ class TouchHudOverlay(
             return
         }
 
-        if (hudHidden || !stick.place.visible) return
+        if (hudHidden || pcFocus || !stick.place.visible) return
         val cx = if (stickActive) stickCenterX else stick.cx
         val cy = if (stickActive) stickCenterY else stick.cy
         fill.color = Color.argb(alpha(35, stick.place.opacity), 255, 255, 255)
@@ -1464,6 +1586,10 @@ class TouchHudOverlay(
         const val STICK_GRAB = 1.25f
         const val HIT_SLOP = 1.15f
         const val MIN_EDIT_GRAB_DP = 28f
+        /** How close (dp) a dragged control comes to a line before it snaps onto it. */
+        const val SNAP_DP = 8f
+        /** Finger movement (dp) still counted as a tap, not a drag. */
+        const val EDIT_TAP_SLOP_DP = 6f
         const val RESIZE_HANDLE_OFFSET = 1.35f
         const val RESIZE_HANDLE_RADIUS_DP = 14f
         const val REMOVE_HANDLE_RADIUS_DP = 18f
@@ -1483,6 +1609,8 @@ class TouchHudOverlay(
         const val MOUSE_SENSITIVITY = 1.8f
         const val MAX_CUSTOM_IMAGE_EDGE = 512
         const val LABEL_ALPHA = 210
+        /** Mouse, Keyboard and PC keys: what stays on screen in mouse or keyboard mode. */
+        val PC_KINDS = setOf(ControlKind.TOUCHPAD_TOGGLE, ControlKind.KEYBOARD, ControlKind.PC_KEYS)
         val ICON_ONLY_KINDS = setOf(ControlKind.TOUCHPAD_TOGGLE, ControlKind.KEYBOARD, ControlKind.LAYOUT_EDIT, ControlKind.CAMERA_SENSITIVITY)
         val LARGE_ICONS = setOf("mouse", "keyboard", "edit", "guide", "sens")
     }

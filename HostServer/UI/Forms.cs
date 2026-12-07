@@ -365,10 +365,10 @@ public static class Forms
             new Choice("1440p", 1440), new Choice("Native (up to 4K)", 2160),
         }, p.MaxHeight, v => { p.MaxHeight = (int?)v; changed(); }), "Highest stream height. Larger desktops are scaled down."),
         Row("Frame rate cap", Combo(
-            new[] { new Choice(unsetLabel, null) }.Concat(new[] { 30, 60, 90, 120, 144 }.Select(f => new Choice($"{f} FPS", f))),
+            new[] { new Choice(unsetLabel, null) }.Concat(new[] { 30, 60, 90, 120, 144, 165, 240 }.Select(f => new Choice($"{f} FPS", f))),
             p.Fps, v => { p.Fps = (int?)v; changed(); }), "The stream can't run faster than the monitor's refresh rate."),
         Row("Bitrate", Combo(
-            new[] { new Choice(unsetLabel, null) }.Concat(new[] { 10, 20, 30, 50, 80, 100, 150, 200, 300 }.Select(b => new Choice($"{b} Mbps", b))),
+            new[] { new Choice(unsetLabel, null) }.Concat(new[] { 10, 20, 30, 50, 80, 100, 150, 200, 300, 500, 1000 }.Select(b => new Choice($"{b} Mbps", b))),
             p.BitrateMbps, v => { p.BitrateMbps = (int?)v; changed(); }), "Lower it if the picture breaks up on weak Wi-Fi."),
         Row("Video codec", Combo(new[]
         {

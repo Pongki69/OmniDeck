@@ -21,7 +21,7 @@ class KeyboardSender(
     enum class Result { SENT, REFUSED, NO_ANSWER }
 
     private open class Job(val text: String, val key: Int, val modifiers: Int)
-    private class PrefsJob(val theme: Int, val changed: Boolean, val overlay: Boolean, val smooth: Boolean, val onReply: (Int) -> Unit) : Job("", 0, 0)
+    private class PrefsJob(val theme: Int, val changed: Boolean, val overlay: Boolean, val smooth: Boolean, val pcOverlay: Boolean?, val onReply: (Int) -> Unit) : Job("", 0, 0)
 
     private val queue = LinkedBlockingQueue<Job>()
     @Volatile private var running = true
@@ -54,8 +54,9 @@ class KeyboardSender(
      * Shares the theme colour with the PC: [changed] says it was picked on this phone, so the PC adopts it.
      * [onReply] gets the colour both should use. Older PCs never answer; then nothing happens.
      */
-    fun syncPrefs(theme: Int, changed: Boolean, overlay: Boolean, smoothPlayback: Boolean, onReply: (Int) -> Unit) {
-        queue.add(PrefsJob(theme, changed, overlay, smoothPlayback, onReply))
+    /** [pcOverlay]: the PC's own performance overlay, or null to leave it as set on the PC. */
+    fun syncPrefs(theme: Int, changed: Boolean, overlay: Boolean, smoothPlayback: Boolean, pcOverlay: Boolean?, onReply: (Int) -> Unit) {
+        queue.add(PrefsJob(theme, changed, overlay, smoothPlayback, pcOverlay, onReply))
     }
 
     private fun loop() {
@@ -106,7 +107,7 @@ class KeyboardSender(
     }
 
     private fun exchangePrefs(job: PrefsJob): Int? {
-        val bytes = keys.clientToHost.seal(Protocol.buildPrefs(token, job.theme, job.changed, job.overlay, job.smooth))
+        val bytes = keys.clientToHost.seal(Protocol.buildPrefs(token, job.theme, job.changed, job.overlay, job.smooth, job.pcOverlay))
         val buffer = ByteArray(128)
         val plain = ByteArray(64)
         val reply = DatagramPacket(buffer, buffer.size)

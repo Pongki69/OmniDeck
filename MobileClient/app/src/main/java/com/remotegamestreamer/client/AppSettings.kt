@@ -19,15 +19,27 @@ class AppSettings(context: Context) {
         get() = prefs.getInt("maxHeight", 1080)
         set(v) = prefs.edit().putInt("maxHeight", v).apply()
 
+    /** Any rate from [MIN_FPS] to [MAX_FPS]: the PC streams at most as fast as its monitor refreshes. */
     var fps: Int
-        get() = prefs.getInt("fps", 60)
-        set(v) = prefs.edit().putInt("fps", v).apply()
+        get() = prefs.getInt("fps", 60).coerceIn(MIN_FPS, MAX_FPS)
+        set(v) = prefs.edit().putInt("fps", v.coerceIn(MIN_FPS, MAX_FPS)).apply()
 
     var bitrateMbps: Int
-        get() = prefs.getInt("bitrate", 30)
-        set(v) = prefs.edit().putInt("bitrate", v).apply()
+        get() = prefs.getInt("bitrate", 30).coerceIn(MIN_BITRATE, MAX_BITRATE)
+        set(v) = prefs.edit().putInt("bitrate", v.coerceIn(MIN_BITRATE, MAX_BITRATE)).apply()
 
-    /** Protocol.VIDEO_H264, VIDEO_HEVC or VIDEO_AV1. Older versions stored only an HEVC switch. */
+    /** A resolution of your own instead of [maxHeight] (both above 0). The PC keeps its picture's shape inside it. */
+    var customWidth: Int
+        get() = prefs.getInt("customWidth", 0)
+        set(v) = prefs.edit().putInt("customWidth", v).apply()
+
+    var customHeight: Int
+        get() = prefs.getInt("customHeight", 0)
+        set(v) = prefs.edit().putInt("customHeight", v).apply()
+
+    val useCustomResolution: Boolean get() = customWidth > 0 && customHeight > 0
+
+    /** Protocol.VIDEO_*: H.264, HEVC, AV1, or HEVC / AV1 in 10 bits. Older versions stored only an HEVC switch. */
     var videoCodec: Int
         get() = prefs.getInt("videoCodec", if (prefs.getBoolean("hevc", false)) Protocol.VIDEO_HEVC else Protocol.VIDEO_H264)
         set(v) = prefs.edit().putInt("videoCodec", v).apply()
@@ -47,9 +59,18 @@ class AppSettings(context: Context) {
         get() = prefs.getBoolean("recordingMode", false)
         set(v) = prefs.edit().putBoolean("recordingMode", v).apply()
 
+    /** This phone's own performance overlay, over the stream. */
     var performanceOverlay: Boolean
         get() = prefs.getBoolean("performanceOverlay", false)
         set(v) = prefs.edit().putBoolean("performanceOverlay", v).apply()
+
+    /**
+     * The overlay on the PC's own screen, set from here: [PC_OVERLAY_LEAVE] keeps whatever the PC has,
+     * [PC_OVERLAY_ON] or [PC_OVERLAY_OFF] sets it when the stream starts (and when it's changed mid-stream).
+     */
+    var pcOverlay: Int
+        get() = prefs.getInt("pcOverlay", PC_OVERLAY_LEAVE)
+        set(v) = prefs.edit().putInt("pcOverlay", v).apply()
 
     /** True keeps more audio buffered to avoid crackling on weak Wi-Fi, at a little more delay. */
     var stabilizedAudio: Boolean
@@ -79,6 +100,11 @@ class AppSettings(context: Context) {
     var menuSounds: Boolean
         get() = prefs.getBoolean("menuSounds", true)
         set(v) = prefs.edit().putBoolean("menuSounds", v).apply()
+
+    /** The intro's soundtrack when the app opens, at media volume. Separate from [menuSounds]. */
+    var startupSound: Boolean
+        get() = prefs.getBoolean("startupSound", true)
+        set(v) = prefs.edit().putBoolean("startupSound", v).apply()
 
     /** B confirms and A goes back in the PC's menus (Nintendo style). Sent to the PC so both match. */
     /**
@@ -180,9 +206,30 @@ class AppSettings(context: Context) {
         return prefs.getString(HUD_PRESET_PREFIX + encodedName, null)?.let(HudLayout::parse)
     }
 
-    // Screen recorders capture at 60 FPS; streaming faster while recording only adds load.
-    fun streamRequest() = Protocol.StreamRequest(maxHeight, if (recordingMode) minOf(fps, 60) else fps, bitrateMbps, videoCodec, sound, streamingMode,
-        if (confirmWithBPending) confirmWithB else null, singleSocket)
+    /**
+     * What to ask the PC for: these settings, with [profile]'s values (a PC's own, from ⋮ › Stream profile) on top.
+     * Screen recorders capture at 60 FPS, so streaming faster while recording only adds load.
+     */
+    fun streamRequest(profile: PcProfile? = null): Protocol.StreamRequest {
+        val wantedFps = profile?.fps ?: fps
+        val customW = if (profile?.customWidth != null && profile.customHeight != null) profile.customWidth else if (profile?.maxHeight != null) 0 else customWidth
+        val customH = if (profile?.customWidth != null && profile.customHeight != null) profile.customHeight else if (profile?.maxHeight != null) 0 else customHeight
+        return Protocol.StreamRequest(
+            profile?.maxHeight ?: maxHeight, if (recordingMode) minOf(wantedFps, 60) else wantedFps, profile?.bitrateMbps ?: bitrateMbps,
+            profile?.videoCodec ?: videoCodec, sound, profile?.streamingMode ?: streamingMode,
+            if (confirmWithBPending) confirmWithB else null, singleSocket, customW, customH,
+        )
+    }
+
+    /** This phone's overlay, or the PC profile's choice. */
+    fun phoneOverlayFor(profile: PcProfile?) = profile?.phoneOverlay ?: performanceOverlay
+
+    /** The PC's overlay to send: the profile's choice, then this phone's setting; null leaves the PC's own. */
+    fun pcOverlayFor(profile: PcProfile?): Boolean? = profile?.pcOverlay ?: when (pcOverlay) {
+        PC_OVERLAY_ON -> true
+        PC_OVERLAY_OFF -> false
+        else -> null
+    }
 
     /**
      * Picking a streaming mode also sets the matching bitrate and playback, which can still be
@@ -200,6 +247,9 @@ class AppSettings(context: Context) {
     /** Stream, audio and camera settings back to their defaults. Layouts and saved PCs are kept. */
     fun resetToRecommended() {
         maxHeight = 1080
+        customWidth = 0
+        customHeight = 0
+        pcOverlay = PC_OVERLAY_LEAVE
         fps = 60
         applyStreamingMode(Protocol.PROFILE_BALANCED)
         videoCodec = Protocol.VIDEO_H264
@@ -249,7 +299,9 @@ class AppSettings(context: Context) {
         val old = all.firstOrNull { it.matches(id, address) }
         val pc = SavedPc(
             id = if (id != 0) id else old?.id ?: 0,
-            name = name.ifBlank { old?.name ?: address },
+            name = if (old?.renamed == true) old.name else name.ifBlank { old?.name ?: address },
+            renamed = old?.renamed ?: false,
+            profile = old?.profile,
             address = address,
             lastUsed = System.currentTimeMillis(),
             favorite = old?.favorite ?: false,
@@ -277,8 +329,14 @@ class AppSettings(context: Context) {
         const val MIN_CAMERA_SENSITIVITY = 25
         const val MAX_CAMERA_SENSITIVITY = 400
         val RESOLUTIONS = listOf(720, 900, 1080, 1440, 2160)
-        val FRAME_RATES = listOf(30, 60, 90, 120, 144)
+        val FRAME_RATES = listOf(30, 60, 90, 120, 144, 165, 240)
+        /** Frame rates are free to choose; the PC sends at most its monitor's refresh rate (240 Hz phones are coming). */
+        const val MIN_FPS = 1
+        const val MAX_FPS = 240
         const val MIN_BITRATE = 5
-        const val MAX_BITRATE = 300
+        const val MAX_BITRATE = 1000
+        const val PC_OVERLAY_LEAVE = -1
+        const val PC_OVERLAY_OFF = 0
+        const val PC_OVERLAY_ON = 1
     }
 }

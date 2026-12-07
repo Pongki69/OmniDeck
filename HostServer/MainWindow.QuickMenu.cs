@@ -131,6 +131,11 @@ public partial class MainWindow
     {
         _launcherInput.Forget();
         _engine.RemoteInputAllowed = on;
+        if (_app.Settings.Current.PhoneMouseKeyboard != on)
+        {
+            _app.Settings.Current.PhoneMouseKeyboard = on;
+            _app.Settings.Save();
+        }
         ShowRemoteInput();
     }
 

@@ -12,7 +12,7 @@ using RemoteGameStreamer.Host.Settings;
 namespace RemoteGameStreamer.Host.Cloud;
 
 /// <summary>Who is signed in. Never holds a token.</summary>
-public sealed record AccountInfo(string Uid, string Email, string? DisplayName);
+public sealed record AccountInfo(string Uid, string Email, string? DisplayName, string? PhotoUrl = null);
 
 /// <summary>
 /// "Sign in with Google" for the PC, and the tokens that follow from it:
@@ -42,10 +42,55 @@ public sealed class GoogleAccount
         _config = config;
         _http = http;
         _file = file ?? Path.Combine(AppPaths.Root, "account.bin");
+        _avatarFile = Path.Combine(Path.GetDirectoryName(_file)!, "avatar.png");
         _saved = Load(_file);
     }
 
-    public AccountInfo? Current => _saved is { } s ? new AccountInfo(s.Uid, s.Email, s.DisplayName) : null;
+    private readonly string _avatarFile;
+
+    public AccountInfo? Current => _saved is { } s ? new AccountInfo(s.Uid, s.Email, s.DisplayName, s.PhotoUrl) : null;
+
+    /// <summary>
+    /// The signed-in user's Google profile picture as a local file, for the title bar. Downloaded once (and again
+    /// after a week, in case it changed); null when signed out, or when the account has no picture or is offline.
+    /// Accounts signed in before pictures were kept ask Google's profile endpoint for its link, with the
+    /// "profile" permission they already gave.
+    /// </summary>
+    public async Task<string?> AvatarFileAsync(CancellationToken cancel)
+    {
+        if (_saved is not { } saved) return null;
+        try
+        {
+            if (File.Exists(_avatarFile) && DateTime.UtcNow - File.GetLastWriteTimeUtc(_avatarFile) < TimeSpan.FromDays(7)) return _avatarFile;
+            string? url = saved.PhotoUrl;
+            if (string.IsNullOrEmpty(url))
+            {
+                using var ask = new HttpRequestMessage(HttpMethod.Get, "https://openidconnect.googleapis.com/v1/userinfo");
+                ask.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", await DriveTokenAsync(cancel).ConfigureAwait(false));
+                using var reply = await _http.SendAsync(ask, cancel).ConfigureAwait(false);
+                var info = await ReadJson(reply, cancel).ConfigureAwait(false);
+                url = info["picture"]?.GetValue<string>();
+                if (string.IsNullOrEmpty(url)) return File.Exists(_avatarFile) ? _avatarFile : null;
+                if (_saved is { } still && still.Uid == saved.Uid)
+                {
+                    _saved = still with { PhotoUrl = url };
+                    Store(_file, _saved);
+                }
+            }
+            // Google picture links take a size; ask for one sharp enough for a 32 px circle on a high-DPI screen.
+            url = System.Text.RegularExpressions.Regex.Replace(url, @"=s\d+(-c)?$", "") + "=s128-c";
+            byte[] bytes = await _http.GetByteArrayAsync(url, cancel).ConfigureAwait(false);
+            string temp = _avatarFile + ".tmp";
+            await File.WriteAllBytesAsync(temp, bytes, cancel).ConfigureAwait(false);
+            File.Move(temp, _avatarFile, overwrite: true);
+            return _avatarFile;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or CloudException or TaskCanceledException or UnauthorizedAccessException)
+        {
+            AppLog.Info($"The account picture couldn't be fetched: {ex.Message}");
+            return File.Exists(_avatarFile) ? _avatarFile : null;
+        }
+    }
     public CloudConfig Config => _config;
 
     public event Action? Changed;
@@ -106,7 +151,8 @@ public sealed class GoogleAccount
         _firebaseExpiry = DateTime.UtcNow.AddSeconds(Num(firebase, "expiresIn", 3600) - 300);
 
         _saved = new Saved(Str(firebase, "localId"), Str(firebase, "email"), firebase["displayName"]?.GetValue<string>(),
-            Str(firebase, "refreshToken"), googleRefresh);
+            Str(firebase, "refreshToken"), googleRefresh, firebase["photoUrl"]?.GetValue<string>());
+        try { File.Delete(_avatarFile); } catch (IOException) { } // maybe a different account: fetch its picture
         Store(_file, _saved);
         AppLog.Info($"Signed in to Google as {_saved.Email}.");
         Changed?.Invoke();
@@ -118,6 +164,7 @@ public sealed class GoogleAccount
         _saved = null;
         _firebaseIdToken = _googleAccessToken = null;
         try { File.Delete(_file); } catch (IOException) { }
+        try { File.Delete(_avatarFile); } catch (IOException) { }
         AppLog.Info("Signed out of Google.");
         Changed?.Invoke();
     }
@@ -228,7 +275,7 @@ public sealed class GoogleAccount
 
     // ---------- account.bin: the signed-in user and both refresh tokens, DPAPI-encrypted. ----------
 
-    private sealed record Saved(string Uid, string Email, string? DisplayName, string FirebaseRefresh, string GoogleRefresh);
+    private sealed record Saved(string Uid, string Email, string? DisplayName, string FirebaseRefresh, string GoogleRefresh, string? PhotoUrl = null);
 
     private static Saved? Load(string file)
     {

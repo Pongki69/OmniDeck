@@ -8,7 +8,8 @@ using RemoteGameStreamer.Host.Library;
 namespace RemoteGameStreamer.Host.UI;
 
 /// <summary>What the pairing cards show: where to connect, the PIN, and the server's state.</summary>
-public sealed record PairingInfo(string? Address, string? VpnAddress, string Pin, bool Serving, bool Streaming, string Status, string? DeviceId = null);
+/// <param name="PasswordOnly">This PC has an access password, so phones sign in with it and the PIN isn't used.</param>
+public sealed record PairingInfo(string? Address, string? VpnAddress, string Pin, bool Serving, bool Streaming, string Status, string? DeviceId = null, bool PasswordOnly = false);
 
 /// <summary>
 /// Home: the console's front page. A hero for the game you're most likely to play next, the pairing
@@ -16,7 +17,16 @@ public sealed record PairingInfo(string? Address, string? VpnAddress, string Pin
 /// </summary>
 public sealed class HomePage : UserControl
 {
+    /// <summary>Cards on show at once in a wide window; the shelf scrolls sideways, one card at a time, to the rest.</summary>
     private const int ShelfSize = 3;
+    private const int ShelfMax = 12;
+    private const double ShelfGap = 14;
+    /// <summary>With at least this much height for the shelf, cards turn into posters: art on top, name below, more of them across.</summary>
+    private const double PosterRoom = 300;
+    /// <summary>Height of a poster card's text under its art.</summary>
+    private const double PosterText = 112;
+    /// <summary>Largest art a poster gets, so icons stay crisp and a big screen shows more games rather than bigger ones.</summary>
+    private const double PosterArtMax = 330;
 
     private readonly AppServices _app;
     private readonly Grid _top = new();
@@ -37,12 +47,64 @@ public sealed class HomePage : UserControl
     private readonly StackPanel _pinBlock = new() { Margin = new Thickness(0, 18, 0, 0) };
     private readonly TextBlock _shelfTitle = new() { Foreground = Forms.Res("Text"), FontSize = 20, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock _viewAllText = new() { FontSize = 14 };
-    private readonly UniformGrid _shelf = new() { Columns = ShelfSize };
+    private readonly StackPanel _shelf = new() { Orientation = Orientation.Horizontal };
+    private readonly ScrollViewer _shelfScroll = new()
+    {
+        HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        Focusable = false, CanContentScroll = false, Padding = new Thickness(0, 6, 0, 10), Margin = new Thickness(0, -6, 0, -10),
+    };
+    private readonly Button _shelfBack, _shelfNext;
+    private readonly ScrollViewer _pageScroll = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false };
+    private const double ShelfCardHeight = 150;
+
+    /// <summary>A shelf card's picture, re-framed whenever the card changes size.</summary>
+    private sealed class ShelfArt
+    {
+        public required Grid Box { get; init; }
+        public required Border Cover { get; init; }
+        public required GameEntry Game { get; init; }
+        public required TextBlock Name { get; init; }
+        public required FrameworkElement Text { get; init; }
+        public required Border[] Corners { get; init; }
+        private double _w = -1, _h = -1;
+
+        /// <summary>Side by side: square art at the usual height; taller cards get wider art (up to 55% of the card) and a bigger name.</summary>
+        public void Size(double cardWidth, double height)
+        {
+            double artWidth = double.IsNaN(cardWidth) ? height : Math.Min(Math.Max(height, ShelfCardHeight), Math.Floor(cardWidth * 0.55));
+            Arrange(poster: false, artWidth, height);
+            Name.FontSize = height >= 220 ? 18 : 16;
+        }
+
+        /// <summary>Poster: the art across the top of the card, the name and details under it.</summary>
+        public void Poster(double width, double artHeight)
+        {
+            Arrange(poster: true, width, artHeight);
+            Name.FontSize = 17;
+        }
+
+        private void Arrange(bool poster, double artWidth, double artHeight)
+        {
+            DockPanel.SetDock(Box, poster ? Dock.Top : Dock.Left);
+            var corner = poster ? new CornerRadius(10, 10, 0, 0) : new CornerRadius(10, 0, 0, 10);
+            foreach (var each in Corners) each.CornerRadius = corner;
+            Text.Margin = poster ? new Thickness(16, 12, 16, 14) : new Thickness(18, 16, 16, 16);
+            Text.VerticalAlignment = poster ? VerticalAlignment.Top : VerticalAlignment.Center;
+            Box.Width = artWidth;
+            Box.Height = artHeight;
+            if (Math.Abs(artWidth - _w) < 1 && Math.Abs(artHeight - _h) < 1) return;
+            _w = artWidth;
+            _h = artHeight;
+            Cover.Background = CoverImages.Brush(Game.CoverPath, Game.CoverCrop, artWidth / artHeight, baseWidth: Math.Max(260, (int)artWidth * 2));
+        }
+    }
     private GameEntry? _heroGame;
     private bool _compact;
 
     /// <summary>Open the library, optionally on one game's page.</summary>
     public event Action<GameEntry?>? OpenLibraryRequested;
+    /// <summary>The library's poster grid, with this game chosen (not its page).</summary>
+    public event Action<GameEntry?>? ShowInLibraryRequested;
     public event Action? OpenStreamRequested;
 
     public HomePage(AppServices app)
@@ -66,7 +128,7 @@ public sealed class HomePage : UserControl
         _heroOpen.Click += (_, _) => OpenHero();
         System.Windows.Automation.AutomationProperties.SetName(_heroOpen, "Open game");
         _heroLibrary = new Button { MinHeight = 46, Padding = new Thickness(18, 0, 18, 0), Margin = new Thickness(0, 0, 0, 8), Content = new TextBlock { Text = "View library", FontSize = 14.5 } };
-        _heroLibrary.Click += (_, _) => OpenLibraryRequested?.Invoke(null);
+        _heroLibrary.Click += (_, _) => ShowInLibraryRequested?.Invoke(_heroGame);
         var heroButtons = new WrapPanel { Margin = new Thickness(0, 24, 0, 0) };
         heroButtons.Children.Add(_heroOpen);
         heroButtons.Children.Add(_heroLibrary);
@@ -98,7 +160,7 @@ public sealed class HomePage : UserControl
         };
         // Clip the art to the card's rounded corners.
         _hero.SizeChanged += (_, e) => _heroGrid.Clip = new RectangleGeometry(new Rect(0, 0, Math.Max(0, e.NewSize.Width - 4), Math.Max(0, e.NewSize.Height - 4)), 16, 16);
-        Motion.Drift(_heroDrift);
+        // No slow zoom on the art: on large screens it read as the picture throbbing.
 
         // Pairing card (teal)
         _pairTitle = new TextBlock { Text = "Your PC, untethered.", Foreground = Forms.Res("Text"), FontSize = 24, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 14, 0, 0) };
@@ -183,14 +245,29 @@ public sealed class HomePage : UserControl
         var shelfHead = new DockPanel { Margin = new Thickness(0, 30, 0, 14) };
         DockPanel.SetDock(viewAll, Dock.Right);
         shelfHead.Children.Add(viewAll);
+        // ‹ › step the shelf one card at a time (the mouse wheel over it does too).
+        _shelfBack = ShelfArrow("\uE76B", "Previous games", -1);
+        _shelfNext = ShelfArrow("\uE76C", "More games", 1);
+        var arrows = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
+        arrows.Children.Add(_shelfBack);
+        arrows.Children.Add(_shelfNext);
+        DockPanel.SetDock(arrows, Dock.Right);
+        shelfHead.Children.Add(arrows);
         shelfHead.Children.Add(_shelfTitle);
+        _shelfScroll.Content = _shelf;
+        _shelfScroll.SizeChanged += (_, _) => SizeShelf();
+        _shelfScroll.ScrollChanged += (_, _) => UpdateShelfEdges();
+        _shelfScroll.PreviewMouseWheel += OnShelfWheel;
+        _shelf.AddHandler(RequestBringIntoViewEvent, new RequestBringIntoViewEventHandler(OnShelfCardIntoView));
 
         var page = new StackPanel { Margin = new Thickness(0, 0, 8, 24) };
         page.Children.Add(headline);
         page.Children.Add(_top);
         page.Children.Add(shelfHead);
-        page.Children.Add(_shelf);
-        Content = new ScrollViewer { Content = page, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false };
+        page.Children.Add(_shelfScroll);
+        _pageScroll.Content = page;
+        Content = _pageScroll;
+        _pageScroll.SizeChanged += (_, _) => Dispatcher.BeginInvoke(SizeShelf, System.Windows.Threading.DispatcherPriority.Loaded);
 
         _app.Library.Changed += () => Dispatcher.BeginInvoke(Refresh);
         _app.Tracker.GameRunningChanged += (_, _) => Dispatcher.BeginInvoke(Refresh);
@@ -269,7 +346,8 @@ public sealed class HomePage : UserControl
         Grid.SetColumn(_heroArt, compact ? 0 : 1);
         Grid.SetColumnSpan(_heroArt, compact ? 2 : 1);
         _heroArt.Opacity = compact ? 0.3 : 1;
-        _shelf.Columns = compact ? 1 : ShelfSize;
+        _shelf.Orientation = compact ? Orientation.Vertical : Orientation.Horizontal;
+        _shelfScroll.HorizontalScrollBarVisibility = compact ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Hidden;
         Refresh();
     }
 
@@ -299,7 +377,8 @@ public sealed class HomePage : UserControl
         _pairIdBox.Visibility = p.DeviceId != null ? Visibility.Visible : Visibility.Collapsed;
         _pairAddress.Text = p.Address == null ? "The server isn't running."
             : "Address " + (p.VpnAddress != null ? $"{p.Address}  ·  VPN {p.VpnAddress}" : p.Address);
-        _pairPin.Text = p.Pin;
+        _pairPin.Text = p.PasswordOnly ? "Password" : p.Pin;
+        if (_pinBlock.Children[0] is TextBlock kicker) kicker.Text = p.PasswordOnly ? "SIGN IN WITH" : "PAIRING PIN";
         _pinBlock.Visibility = p.Serving ? Visibility.Visible : Visibility.Collapsed;
         _pairHint.Text = p.Streaming ? "Start a game and it plays on your phone." : "Same Wi-Fi, or Tailscale on both devices.";
     }
@@ -313,13 +392,18 @@ public sealed class HomePage : UserControl
         ShowHero(_heroGame, active != null && _heroGame?.Id == active.Id);
 
         var shelf = (played.Count > 0 ? played : games.OrderByDescending(g => g.Added).ToList())
-            .Where(g => g.Id != _heroGame?.Id).Take(ShelfSize).ToList();
+            .Where(g => g.Id != _heroGame?.Id).ToList();
+        // After the played games, the rest of the library, so the shelf has something to scroll through.
+        if (played.Count > 0) shelf.AddRange(games.Where(g => g.LastPlayed == null && g.Id != _heroGame?.Id).OrderByDescending(g => g.Added));
+        shelf = shelf.Take(ShelfMax).ToList();
         if (shelf.Count == 0 && _heroGame != null) shelf.Add(_heroGame);
         _shelfTitle.Text = played.Count > 0 ? "Recently played" : "Ready for a first play";
         _viewAllText.Text = games.Count == 1 ? "View your game" : $"View all {games.Count} games";
         _shelf.Children.Clear();
         foreach (var g in shelf) _shelf.Children.Add(ShelfCard(g));
-        _shelf.Visibility = shelf.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        SmoothScroll.JumpHorizontal(_shelfScroll, 0); // a new list starts at its first card
+        _shelfScroll.Visibility = shelf.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        SizeShelf();
     }
 
     private void ShowHero(GameEntry? g, bool running)
@@ -360,14 +444,127 @@ public sealed class HomePage : UserControl
     }
 
     /// <summary>A shelf card: cover on the left with its source tag, text and "Open game" on the right.</summary>
+    // ---------------- Shelf scrolling ----------------
+
+    private Button ShelfArrow(string glyph, string name, int step)
+    {
+        var button = new Button
+        {
+            Style = Forms.StyleOf("Ghost"), Padding = new Thickness(10, 6, 10, 6), Margin = new Thickness(2, 0, 2, 0),
+            Content = new TextBlock { Text = glyph, FontFamily = (FontFamily)FindResource("Icons"), FontSize = 13 },
+            ToolTip = name,
+        };
+        System.Windows.Automation.AutomationProperties.SetName(button, name);
+        button.Click += (_, _) => StepShelf(step);
+        return button;
+    }
+
+    /// <summary>Width of one card plus the gap after it: the distance one step moves.</summary>
+    private double ShelfStep => _shelf.Children.Count > 0 && _shelf.Children[0] is FrameworkElement { ActualWidth: > 0 } first ? first.ActualWidth + ShelfGap : 300;
+
+    /// <summary>Wide windows: three cards fill the row exactly; the rest wait off to the right.</summary>
+    private void SizeShelf()
+    {
+        // ActualWidth, not ViewportWidth: during a resize the viewport still has the old size.
+        double view = _shelfScroll.ActualWidth;
+        double width = _compact || view <= 0 ? double.NaN : Math.Floor((view - ShelfGap * (ShelfSize - 1)) / ShelfSize);
+        // The height left below the cards on this screen, which the shelf grows to fill.
+        double room = ShelfCardHeight;
+        int firstCard = (int)Math.Round(SmoothScroll.HorizontalTarget(_shelfScroll) / ShelfStep);
+        if (!_compact && _pageScroll.ViewportHeight > 0 && _shelfScroll.IsVisible && _shelfScroll.Parent is UIElement page)
+        {
+            double top = _shelfScroll.TranslatePoint(new Point(0, 0), page).Y + 6; // the scroller's own top padding
+            room = Math.Floor(_pageScroll.ViewportHeight - top - 24 /* page bottom margin */ - 10);
+        }
+        // Lots of height (a big screen, full screen): posters, as many across as fit with art no bigger than
+        // PosterArtMax, so the space fills with more games instead of a few giant icons.
+        bool poster = !double.IsNaN(width) && room >= PosterRoom;
+        double artHeight = 0;
+        if (poster)
+        {
+            double artRoom = room - PosterText;
+            double target = Math.Min(artRoom, PosterArtMax);
+            int across = Math.Max(ShelfSize + 1, (int)Math.Round((view + ShelfGap) / (target + ShelfGap)));
+            width = Math.Floor((view - ShelfGap * (across - 1)) / across);
+            artHeight = Math.Floor(Math.Min(artRoom, width * 1.25)); // up to a little taller than square, to fill the height
+        }
+        double height = Math.Clamp(room, ShelfCardHeight, PosterRoom);
+        foreach (FrameworkElement card in _shelf.Children)
+        {
+            card.Width = width;
+            if (card.Tag is not ShelfArt art) continue;
+            if (poster) art.Poster(width, artHeight);
+            else art.Size(double.IsNaN(width) ? double.NaN : width, height);
+        }
+        // New card widths: keep the same card first in line, lined up with the left edge, rather than part-way across one.
+        if (!double.IsNaN(width)) SmoothScroll.JumpHorizontal(_shelfScroll, firstCard * (width + ShelfGap));
+        UpdateShelfEdges();
+    }
+
+    private void StepShelf(int cards)
+    {
+        double step = ShelfStep;
+        double from = Math.Round(SmoothScroll.HorizontalTarget(_shelfScroll) / step) * step;
+        SmoothScroll.ToHorizontal(_shelfScroll, from + cards * step);
+    }
+
+    /// <summary>The wheel over the shelf glides it one card per notch, while there's more that way; then the page scrolls.</summary>
+    private void OnShelfWheel(object sender, System.Windows.Input.MouseWheelEventArgs e)
+    {
+        if (_compact || _shelfScroll.ScrollableWidth <= 0) return;
+        int cards = e.Delta < 0 ? 1 : -1;
+        double target = SmoothScroll.HorizontalTarget(_shelfScroll);
+        if (cards > 0 && target >= _shelfScroll.ScrollableWidth - 0.5 || cards < 0 && target <= 0.5) return;
+        e.Handled = true;
+        StepShelf(cards);
+    }
+
+    /// <summary>Arrow keys or a controller onto a card off to the side: glide it into view instead of jumping.</summary>
+    private void OnShelfCardIntoView(object sender, RequestBringIntoViewEventArgs e)
+    {
+        if (_compact || e.TargetObject is not FrameworkElement target || _shelfScroll.ScrollableWidth <= 0) return;
+        var card = _shelf.Children.OfType<FrameworkElement>().FirstOrDefault(c => c == target || c.IsAncestorOf(target));
+        if (card == null) return;
+        e.Handled = true;
+        double left = card.TransformToAncestor(_shelf).Transform(new Point(0, 0)).X;
+        double view = _shelfScroll.ViewportWidth, offset = SmoothScroll.HorizontalTarget(_shelfScroll);
+        if (left < offset) SmoothScroll.ToHorizontal(_shelfScroll, left);
+        else if (left + card.ActualWidth > offset + view) SmoothScroll.ToHorizontal(_shelfScroll, left + card.ActualWidth - view);
+    }
+
+    /// <summary>Cards fade at an edge only while there's more to see that way; the arrows show only when there's somewhere to go.</summary>
+    private void UpdateShelfEdges()
+    {
+        bool scrolls = !_compact && _shelfScroll.ScrollableWidth > 1;
+        bool before = scrolls && _shelfScroll.HorizontalOffset > 1, after = scrolls && _shelfScroll.HorizontalOffset < _shelfScroll.ScrollableWidth - 1;
+        _shelfBack.Visibility = _shelfNext.Visibility = scrolls ? Visibility.Visible : Visibility.Collapsed;
+        _shelfBack.IsEnabled = before;
+        _shelfNext.IsEnabled = after;
+        if (!scrolls || _shelfScroll.ActualWidth <= 0)
+        {
+            _shelfScroll.OpacityMask = null;
+            return;
+        }
+        double fade = Math.Min(0.12, 48 / _shelfScroll.ActualWidth);
+        _shelfScroll.OpacityMask = new LinearGradientBrush(new GradientStopCollection
+        {
+            new(before ? Colors.Transparent : Colors.Black, 0),
+            new(Colors.Black, before ? fade : 0),
+            new(Colors.Black, after ? 1 - fade : 1),
+            new(after ? Colors.Transparent : Colors.Black, 1),
+        }, 0);
+    }
+
     private Button ShelfCard(GameEntry g)
     {
         bool running = _app.Tracker.IsRunning(g.Id);
         var cover = CoverImages.Brush(g.CoverPath, g.CoverCrop, 1.0, baseWidth: 260); // square: icons fill it edge to edge
-        var art = new Grid { Width = 150, Height = 150 };
-        art.Children.Add(new Border { CornerRadius = new CornerRadius(10, 0, 0, 10), Background = Placeholder(),
-            Child = new TextBlock { Text = Initials(g.Name), Foreground = Forms.Res("Dim"), FontSize = 20, FontWeight = FontWeights.Bold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } });
-        if (cover != null) art.Children.Add(new Border { CornerRadius = new CornerRadius(10, 0, 0, 10), Background = cover });
+        var art = new Grid { Width = ShelfCardHeight, Height = ShelfCardHeight };
+        var placeholder = new Border { CornerRadius = new CornerRadius(10, 0, 0, 10), Background = Placeholder(),
+            Child = new TextBlock { Text = Initials(g.Name), Foreground = Forms.Res("Dim"), FontSize = 20, FontWeight = FontWeights.Bold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } };
+        art.Children.Add(placeholder);
+        var coverBorder = new Border { CornerRadius = new CornerRadius(10, 0, 0, 10), Background = cover };
+        art.Children.Add(coverBorder);
         art.Children.Add(new Border
         {
             Background = new SolidColorBrush(Color.FromArgb(0xD9, 0x0B, 0x10, 0x17)), CornerRadius = new CornerRadius(5), Padding = new Thickness(6, 1, 6, 2),
@@ -377,7 +574,8 @@ public sealed class HomePage : UserControl
 
         var text = new StackPanel { Margin = new Thickness(18, 16, 16, 16), VerticalAlignment = VerticalAlignment.Center };
         text.Children.Add(new TextBlock { Text = "PC GAME", Foreground = Forms.Res("Dim"), FontSize = 11, FontWeight = FontWeights.Bold });
-        text.Children.Add(new TextBlock { Text = g.Name, Foreground = Forms.Res("Text"), FontSize = 16, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 6, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis });
+        var name = new TextBlock { Text = g.Name, Foreground = Forms.Res("Text"), FontSize = 16, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 6, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis };
+        text.Children.Add(name);
         text.Children.Add(new TextBlock
         {
             Text = running ? "Running now" : g.LastPlayed == null ? "Not played yet" : g.LastPlayedText,
@@ -393,8 +591,9 @@ public sealed class HomePage : UserControl
         var card = new Button
         {
             Style = Forms.StyleOf("Action"), Background = Forms.Res("Card"), Content = row, Padding = new Thickness(0),
-            HorizontalContentAlignment = HorizontalAlignment.Stretch, Margin = _compact ? new Thickness(0, 0, 0, 14) : new Thickness(0, 0, 14, 0),
+            HorizontalContentAlignment = HorizontalAlignment.Stretch, Margin = _compact ? new Thickness(0, 0, 0, ShelfGap) : new Thickness(0, 0, ShelfGap, 0),
             ToolTip = $"Open {g.Name}",
+            Tag = new ShelfArt { Box = art, Cover = coverBorder, Game = g, Name = name, Text = text, Corners = [placeholder, coverBorder] },
         };
         System.Windows.Automation.AutomationProperties.SetName(card, $"Open {g.Name}");
         card.Click += (_, _) => OpenLibraryRequested?.Invoke(g);

@@ -90,8 +90,8 @@ public class ProfileTests
     public void Values_are_clamped_to_what_the_host_supports()
     {
         var r = ProfileResolver.Apply(Hello(), new StreamProfile { Fps = 500, BitrateMbps = 9000, MaxHeight = 100 });
-        Assert.Equal(144, r.Hello.Fps);
-        Assert.Equal(300, r.Hello.BitrateMbps);
+        Assert.Equal(240, r.Hello.Fps);
+        Assert.Equal(1000, r.Hello.BitrateMbps);
         Assert.Equal(360, r.Hello.MaxHeight);
     }
 }

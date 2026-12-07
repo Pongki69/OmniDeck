@@ -79,12 +79,12 @@ public sealed record HelperMessage
 /// What to capture, as plain numbers. The agent builds the FFmpeg command itself from these, so a
 /// client can never make it run anything else, and output always goes to 127.0.0.1.
 /// </summary>
-public sealed record CaptureRequest(GpuEncoder Encoder, VideoCodec Codec, int OutputIndex, int Width, int Height, int Fps, int BitrateMbps, LatencyProfile Profile, int Port)
+public sealed record CaptureRequest(GpuEncoder Encoder, VideoCodec Codec, int OutputIndex, int Width, int Height, int Fps, int BitrateMbps, LatencyProfile Profile, int Port, bool TenBit = false)
 {
     public static CaptureRequest From(CaptureSettings s, int port) =>
-        new(s.Encoder, s.Codec, s.OutputIndex, s.Width, s.Height, s.Fps, s.BitrateMbps, s.Profile, port);
+        new(s.Encoder, s.Codec, s.OutputIndex, s.Width, s.Height, s.Fps, s.BitrateMbps, s.Profile, port, s.TenBit);
 
-    public CaptureSettings ToSettings(string ffmpeg) => new(ffmpeg, Encoder, Codec, OutputIndex, Width, Height, Fps, BitrateMbps, Profile);
+    public CaptureSettings ToSettings(string ffmpeg) => new(ffmpeg, Encoder, Codec, OutputIndex, Width, Height, Fps, BitrateMbps, Profile, TenBit);
 
     /// <summary>Why this request is refused, or null if it's fine.</summary>
     public string? Problem =>

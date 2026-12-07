@@ -173,7 +173,8 @@ public sealed class SecureTransport
             case Protocol.TypeKeyRequest when d.Length == Protocol.KeyRequestSize:
                 return Protocol.BuildKeyReply(_identity.PublicKey);
 
-            case Protocol.TypeSecureHello when d.Length is Protocol.SecureHelloSize or Protocol.SecureHelloPasswordSize:
+            case Protocol.TypeSecureHello when d.Length is Protocol.SecureHelloSize or Protocol.SecureHelloPasswordSize
+                or Protocol.SecureHelloExtraSize or Protocol.SecureHelloExtraPasswordSize:
                 return HandleSecureHello(d, from, nowMs);
 
             case Protocol.TypeLookup when d.Length == Protocol.LookupSize:
@@ -215,10 +216,12 @@ public sealed class SecureTransport
         }
 
         HandshakeKeys = keys;
-        var hello = inner.AsSpan(0, Protocol.HelloSize);
-        // A phone with the access password sends its derived key after the hello, instead of the PIN.
-        bool passwordAccepted = inner.Length > Protocol.HelloSize
-            && PcAccess.Matches(Access?.Invoke()?.PasswordKey, inner.AsSpan(Protocol.HelloSize));
+        // Hello | extra (a custom resolution, optional) | password key (optional, instead of the PIN).
+        int rest = inner.Length - Protocol.HelloSize;
+        int helloLength = Protocol.HelloSize + (rest % PcAccess.ProofSize == Protocol.HelloExtraSize ? Protocol.HelloExtraSize : 0);
+        var hello = inner.AsSpan(0, helloLength);
+        bool passwordAccepted = inner.Length > helloLength
+            && PcAccess.Matches(Access?.Invoke()?.PasswordKey, inner.AsSpan(helloLength));
         var welcome = _sessions.HandleDatagram(hello, from, nowMs, passwordAccepted);
         if (welcome == null) return null;
 
