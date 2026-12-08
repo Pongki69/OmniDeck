@@ -167,4 +167,17 @@ public class PlayStatsTests
         Assert.False(RemoteGameStreamer.Host.UI.HexColor.TryParse("blue", out _));
         Assert.False(RemoteGameStreamer.Host.UI.HexColor.TryParse(null, out _));
     }
+
+    [Fact]
+    public void Colour_picker_maths_round_trips_every_kind_of_colour()
+    {
+        foreach (var hex in new[] { "#00B050", "#FF0000", "#5B9DFF", "#FFFFFF", "#000000", "#808080", "#FF6B9A", "#F5E663" })
+        {
+            Assert.True(RemoteGameStreamer.Host.UI.HexColor.TryParse(hex, out var c));
+            var (h, s, v) = RemoteGameStreamer.Host.UI.GameColorSheet.ToHsv(c);
+            Assert.Equal(hex, RemoteGameStreamer.Host.UI.HexColor.Format(RemoteGameStreamer.Host.UI.GameColorSheet.FromHsv(h, s, v)));
+        }
+        // A grey keeps the hue it is given, so the hue bar doesn't jump when the colour is dragged to grey.
+        Assert.Equal(200, RemoteGameStreamer.Host.UI.GameColorSheet.ToHsv(System.Windows.Media.Colors.Gray, keepHue: 200).H);
+    }
 }

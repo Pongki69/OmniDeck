@@ -207,6 +207,9 @@ public sealed class HostSettings
     /// <summary>The Stats chart's main colour as a hex code ("#33AAFF"), for the most-played game. Null: the theme accent.</summary>
     public string? ChartColor { get; set; }
 
+    /// <summary>Stats colours chosen per game: game id to "#RRGGBB". Games without one use the chart's defaults.</summary>
+    public Dictionary<string, string> GameColors { get; set; } = new();
+
     /// <summary>The mode in force, honouring the older on/off switch.</summary>
     [JsonIgnore]
     public ControllerUiMode EffectiveControllerMode => ControllerNavigation ? ControllerMode : ControllerUiMode.Off;

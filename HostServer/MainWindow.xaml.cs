@@ -108,6 +108,8 @@ public partial class MainWindow : Window
         PerformanceHost.Content = _performance;
         StatsHost.Content = _stats;
         _stats.OpenGameRequested += OnStatsOpenGame;
+        _stats.ShowSheet = (sheet, focus) => ShowOverlay(sheet, focus);
+        _stats.CloseSheet = CloseOverlay;
         SettingsHost.Content = _settings;
         _home.OpenLibraryRequested += game => { ShowPage(NavLibrary); if (game != null) _library.ShowDetail(game); };
         _home.ShowInLibraryRequested += game => { ShowPage(NavLibrary); if (game != null) _library.SelectGame(game); };

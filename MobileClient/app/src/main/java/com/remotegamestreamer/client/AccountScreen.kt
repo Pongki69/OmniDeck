@@ -29,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -200,10 +201,33 @@ internal fun AccountSection(modifier: Modifier) {
                     val today = remember { LocalDate.now() }
                     val ref = StatsPeriods.shift(period, today, offset)
                     val summary = remember(days, period, offset) { StatsPeriods.summarize(period, days, ref, now = today) }
-                    val chartColor = remember { AppSettings(context).chartColor?.let { AppSettings.parseHexColor(it) }?.let { Color(it) } }
-                    val colors = remember(days, chartColor) { gameColors(days, chartColor) }
+                    val settings = remember { AppSettings(context) }
+                    var colorVersion by remember { mutableStateOf(0) }
+                    var picking by remember { mutableStateOf<String?>(null) }
+                    var pickerOpen by remember { mutableStateOf(false) }
+                    val chartColor = remember { settings.chartColor?.let { AppSettings.parseHexColor(it) }?.let { Color(it) } }
+                    val custom = remember(colorVersion) {
+                        settings.gameColors.mapNotNull { (k, v) -> AppSettings.parseHexColor(v)?.let { k to Color(it) } }.toMap()
+                    }
+                    val colors = remember(days, chartColor, custom) { gameColors(days, chartColor, custom) }
                     PeriodStepper(period, offset, ref, today, days) { offset = it }
-                    PeriodView(summary, icons, colors, offset)
+                    PeriodView(summary, icons, colors, offset) { key -> picking = key; pickerOpen = true }
+                    if (pickerOpen) {
+                        // This period's games first, then every other game played.
+                        val ranked = (summary.ranking.map { it.key to it.name } + rankedGames(days)).distinctBy { it.first }
+                        val items = ranked.map { (key, name) ->
+                            val fallback = defaultColor(days, key, chartColor)
+                            ColorItem(key, name, custom[key] ?: fallback, fallback, custom.containsKey(key))
+                        }
+                        GameColorDialog(items, picking, onDismiss = { pickerOpen = false }) { changed ->
+                            val map = settings.gameColors.toMutableMap()
+                            changed.forEach { (key, c) ->
+                                if (c != null) map[key] = AppSettings.formatHexColor(c.toArgb().toLong()) else map.remove(key)
+                            }
+                            settings.gameColors = map
+                            colorVersion++
+                        }
+                    }
                 }
             }
         }
@@ -311,7 +335,7 @@ private fun periodName(period: StatsPeriod, offset: Int, ref: LocalDate, today: 
 
 /** One period: its totals, a bar chart, and the games ranked by time. */
 @Composable
-private fun PeriodView(summary: PeriodSummary, icons: Map<String, String?>, colors: Map<String, Color>, offset: Int = 0) {
+private fun PeriodView(summary: PeriodSummary, icons: Map<String, String?>, colors: Map<String, Color>, offset: Int = 0, onColours: (String?) -> Unit = {}) {
     // The game picked in the list; its days light up on the chart.
     var highlight by remember(summary.period, offset) { mutableStateOf<String?>(null) }
     Row(Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.IntrinsicSize.Min).padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -320,7 +344,8 @@ private fun PeriodView(summary: PeriodSummary, icons: Map<String, String?>, colo
         else StatTile("Daily average", StatsJson.formatDuration(summary.dailyAverageSeconds), Modifier.weight(1f), "${summary.activeDays} day${if (summary.activeDays == 1) "" else "s"} played")
     }
     val chart = summary.buckets.isNotEmpty() && summary.totalSeconds > 0
-    if (chart) BarChart(summary.period, summary.buckets, summary.ranking, colors, highlight) { highlight = null }
+    if (chart) BarChart(summary.period, summary.buckets, summary.ranking, colors, highlight, onClearHighlight = { highlight = null },
+        onColours = { onColours(highlight) })
     if (summary.ranking.isEmpty()) {
         Caption(if (offset != 0) "Nothing played in this period." else when (summary.period) {
             StatsPeriod.DAY -> "Nothing played today yet."
@@ -356,12 +381,25 @@ private val OtherColor = Color(0xFF7C8DA6)
  * A colour per game, by all-time playtime, so a game keeps its colour on every tab. The four
  * most-played get a colour; the rest share grey ("Other").
  */
-/** [main]: the chart colour picked in Settings, for the most-played game. */
-private fun gameColors(days: List<DayPlay>, main: Color? = null): Map<String, Color> {
+/** Every game played, most played first (all time), with its name. */
+private fun rankedGames(days: List<DayPlay>): List<Pair<String, String>> =
+    days.groupBy { it.key }.entries.sortedByDescending { (_, l) -> l.sumOf { it.seconds } }.map { (k, l) -> k to l.first().name }
+
+/** The colour a game gets without one of its own: by its all-time rank, grey past the palette. */
+private fun defaultColor(days: List<DayPlay>, key: String, main: Color?): Color {
     val palette = if (main != null) listOf(main) + SeriesColors.drop(1) else SeriesColors
-    return days.groupBy { it.key }.mapValues { (_, l) -> l.sumOf { it.seconds } }.entries
-        .sortedByDescending { it.value }.take(palette.size)
-        .mapIndexed { i, e -> e.key to palette[i] }.toMap()
+    return palette.getOrNull(rankedGames(days).indexOfFirst { it.first == key }) ?: OtherColor
+}
+
+/**
+ * [main]: an older single chart colour, for the most-played game. [custom]: colours chosen per game, which win
+ * over the palette; games with neither share grey ("Other").
+ */
+private fun gameColors(days: List<DayPlay>, main: Color? = null, custom: Map<String, Color> = emptyMap()): Map<String, Color> {
+    val palette = if (main != null) listOf(main) + SeriesColors.drop(1) else SeriesColors
+    val out = LinkedHashMap<String, Color>()
+    rankedGames(days).forEachIndexed { i, (key, _) -> (custom[key] ?: palette.getOrNull(i))?.let { out[key] = it } }
+    return out
 }
 
 /**
@@ -371,7 +409,7 @@ private fun gameColors(days: List<DayPlay>, main: Color? = null): Map<String, Co
  */
 @Composable
 private fun BarChart(period: StatsPeriod, buckets: List<StatsBucket>, ranking: List<com.remotegamestreamer.client.cloud.RankedGame>, colors: Map<String, Color>,
-                     highlight: String? = null, onClearHighlight: () -> Unit = {}) {
+                     highlight: String? = null, onClearHighlight: () -> Unit = {}, onColours: () -> Unit = {}) {
     val track = MaterialTheme.colorScheme.surfaceVariant
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val strong = MaterialTheme.colorScheme.onSurface
@@ -383,6 +421,9 @@ private fun BarChart(period: StatsPeriod, buckets: List<StatsBucket>, ranking: L
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 10.dp)) {
             Text(title, style = MaterialTheme.typography.labelLarge, color = muted, modifier = Modifier.weight(1f))
             if (highlight == null) Text("Tap a bar for details", style = MaterialTheme.typography.labelSmall, color = muted)
+            // The colour picker, on the game picked in the list (if any).
+            Text("Colours", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(start = 10.dp).clip(RoundedCornerShape(8.dp)).clickable(onClick = onColours).padding(horizontal = 6.dp, vertical = 4.dp))
         }
         // Which game the chart is showing, when one is picked in the list.
         if (highlight != null) {

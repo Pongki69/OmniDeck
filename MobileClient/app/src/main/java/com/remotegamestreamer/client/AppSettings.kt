@@ -164,6 +164,14 @@ class AppSettings(context: Context) {
         get() = prefs.getString("chartColor", null)?.takeIf { parseHexColor(it) != null }
         set(v) = prefs.edit().apply { if (v == null) remove("chartColor") else putString("chartColor", v) }.apply()
 
+    /** Stats colours chosen per game: game key to "#RRGGBB". Games without one use the chart's defaults. */
+    var gameColors: Map<String, String>
+        get() = runCatching {
+            val json = org.json.JSONObject(prefs.getString("gameColors", null) ?: "{}")
+            json.keys().asSequence().associateWith { json.getString(it) }
+        }.getOrDefault(emptyMap())
+        set(v) = prefs.edit().putString("gameColors", org.json.JSONObject(v).toString()).apply()
+
     var trackpadStyle: Boolean
         get() = prefs.getBoolean("trackpadStyle", false)
         set(v) = prefs.edit().putBoolean("trackpadStyle", v).apply()

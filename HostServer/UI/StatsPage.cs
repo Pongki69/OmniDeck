@@ -31,6 +31,7 @@ public sealed class StatsPage : UserControl
     /// <summary>The bar clicked in the chart (its start), whose games the ranking shows. Null shows the whole period.</summary>
     private DateTime? _selected;
     private readonly Dictionary<string, Brush> _gameColors = new();
+    private readonly Dictionary<string, Color> _gameColorValues = new();
 
     /// <summary>Game colours in the chart and its legend: the accent for the leader, then hues that tell apart on the dark cards.</summary>
     private static readonly Color[] Palette =
@@ -84,7 +85,7 @@ public sealed class StatsPage : UserControl
             _tiles.Children.Add(Tile(caption));
 
         var chartHead = new DockPanel();
-        var colorPicker = ChartColorPicker();
+        var colorPicker = ColoursButton();
         DockPanel.SetDock(colorPicker, Dock.Right);
         chartHead.Children.Add(colorPicker);
         chartHead.Children.Add(_chartTitle);
@@ -137,56 +138,60 @@ public sealed class StatsPage : UserControl
         _app.Library.Changed += () => Dispatcher.BeginInvoke(() => { if (IsVisible) Refresh(); });
     }
 
-    /// <summary>
-    /// The chart's main colour, typed as a hex code: the most-played game's bars and legend take it. Empty goes back
-    /// to the theme accent. Other games keep their own colours, so they still tell apart.
-    /// </summary>
-    private FrameworkElement ChartColorPicker()
+    /// <summary>Opens the colour picker; Save stores each game's colour and redraws the page.</summary>
+    private Button ColoursButton()
     {
-        var swatch = new Border { Width = 18, Height = 18, CornerRadius = new CornerRadius(5), BorderBrush = Forms.Res("Rim"), BorderThickness = new Thickness(1), Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
-        var box = new TextBox { Width = 96, VerticalAlignment = VerticalAlignment.Center, ToolTip = "A hex colour such as #33AAFF for the chart. Leave empty for the theme colour.", MaxLength = 9 };
-        void Show()
-        {
-            box.Text = _app.Settings.Current.ChartColor ?? "";
-            swatch.Background = LeaderBrush();
-        }
-        void Apply()
-        {
-            string text = box.Text.Trim();
-            string? value = null;
-            if (text.Length > 0)
-            {
-                if (!HexColor.TryParse(text, out var c))
-                {
-                    Toast.Show("Use a hex colour like #33AAFF, or leave it empty for the theme colour");
-                    Show();
-                    return;
-                }
-                value = HexColor.Format(c);
-            }
-            if (value == _app.Settings.Current.ChartColor) { Show(); return; }
-            _app.Settings.Current.ChartColor = value;
-            _app.Settings.Save();
-            Show();
-            Refresh();
-        }
-        box.LostKeyboardFocus += (_, _) => Apply();
-        box.KeyDown += (_, e) =>
-        {
-            if (e.Key == System.Windows.Input.Key.Enter) { Apply(); e.Handled = true; }
-            else if (e.Key == System.Windows.Input.Key.Escape) { Show(); e.Handled = true; }
-        };
-        Show();
-        var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Top };
-        row.Children.Add(new TextBlock { Text = "Chart colour", Foreground = Forms.Res("Muted"), FontSize = 13, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) });
-        row.Children.Add(swatch);
-        row.Children.Add(box);
-        return row;
+        var button = new Button { Style = Forms.StyleOf("Ghost"), Content = Forms.IconText("", "Colours"), VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, -6, -12, 0), ToolTip = "Choose each game's colour in the chart" };
+        button.Click += (_, _) => OpenColors(null);
+        return button;
     }
 
-    /// <summary>The most-played game's colour: the chart colour picked here, or the theme accent.</summary>
-    private Brush LeaderBrush() =>
-        HexColor.TryParse(_app.Settings.Current.ChartColor, out var c) ? new SolidColorBrush(c) : Forms.Res("Accent");
+    /// <summary>Shows a sheet over the window (set by the main window), and closes it.</summary>
+    public Action<FrameworkElement, FrameworkElement?>? ShowSheet { get; set; }
+    public Action? CloseSheet { get; set; }
+
+    /// <summary>The colour picker, on <paramref name="gameId"/> or the top game. Lists this period's games, then every other game played.</summary>
+    private void OpenColors(string? gameId)
+    {
+        if (ShowSheet == null || CloseSheet == null) return;
+        var ids = (_stats?.Ranking.Select(r => (r.GameId, r.Name)) ?? Enumerable.Empty<(string, string)>()).ToList();
+        foreach (var g in _games.Values.Where(g => g.Sessions.Count > 0).OrderByDescending(g => g.PlaytimeSeconds))
+            if (ids.All(i => i.Item1 != g.Id)) ids.Add((g.Id, g.Name));
+        if (ids.Count == 0)
+        {
+            Toast.Show("Play a game first: its colour can be chosen here once it has time on the chart");
+            return;
+        }
+        var items = ids.Select((g, i) =>
+        {
+            var (color, fallback, custom) = ColorOf(g.Item1, i);
+            return new GameColorSheet.Item(g.Item1, g.Item2, color, fallback, custom);
+        }).ToList();
+        var sheet = new GameColorSheet(items, gameId, SaveColors, () => CloseSheet());
+        ShowSheet(sheet, sheet.FirstFocus);
+    }
+
+    private void SaveColors(IReadOnlyDictionary<string, Color?> changed)
+    {
+        var map = _app.Settings.Current.GameColors;
+        foreach (var (id, c) in changed)
+        {
+            if (c is { } color) map[id] = HexColor.Format(color);
+            else map.Remove(id);
+        }
+        _app.Settings.Save();
+        Refresh();
+    }
+
+    /// <summary>A game's colour at <paramref name="rank"/> (0 = most played): its own if chosen, otherwise the default for its rank.</summary>
+    private (Color Color, Color Default, bool Custom) ColorOf(string gameId, int rank)
+    {
+        var s = _app.Settings.Current;
+        Color fallback = rank == 0 ? (HexColor.TryParse(s.ChartColor, out var main) ? main : Theme.Accent)
+            : rank <= Palette.Length ? Palette[rank - 1]
+            : (Forms.Res("Dim") as SolidColorBrush)?.Color ?? Colors.Gray;
+        return s.GameColors.TryGetValue(gameId, out var hex) && HexColor.TryParse(hex, out var own) ? (own, fallback, true) : (fallback, fallback, false);
+    }
 
     private static StackPanel Stack(params UIElement[] children)
     {
@@ -245,8 +250,16 @@ public sealed class StatsPage : UserControl
         _stats = stats;
         // Each game keeps one colour for the period, by its rank: the leader in the accent.
         _gameColors.Clear();
+        _gameColorValues.Clear();
         for (int i = 0; i < stats.Ranking.Count; i++)
-            _gameColors[stats.Ranking[i].GameId] = i == 0 ? LeaderBrush() : i <= Palette.Length ? new SolidColorBrush(Palette[i - 1]) : Forms.Res("Dim");
+        {
+            var id = stats.Ranking[i].GameId;
+            var (color, _, custom) = ColorOf(id, i);
+            _gameColorValues[id] = color;
+            // The default leader and the games past the palette keep the theme's own brushes, so they follow a theme change.
+            bool themed = !custom && ((i == 0 && !HexColor.TryParse(_app.Settings.Current.ChartColor, out _)) || i > Palette.Length);
+            _gameColors[id] = !themed ? new SolidColorBrush(color) : i == 0 ? Forms.Res("Accent") : Forms.Res("Dim");
+        }
         if (_selected is { } picked && stats.Buckets.All(b => b.Start != picked)) _selected = null;
         string span = _period switch
         {
@@ -347,15 +360,22 @@ public sealed class StatsPage : UserControl
     private void ShowLegend(IReadOnlyList<GameTotal> ranking)
     {
         _legend.Children.Clear();
-        foreach (var g in ranking.Take(Palette.Length + 1))
+        // Games with a colour of their own, plus the palette's; the rest share grey and are counted.
+        var custom = _app.Settings.Current.GameColors;
+        var shown = ranking.Where((g, i) => i <= Palette.Length || custom.ContainsKey(g.GameId)).ToList();
+        foreach (var g in shown)
         {
-            var item = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 16, 0) };
+            var item = new StackPanel { Orientation = Orientation.Horizontal };
             item.Children.Add(new Border { Width = 10, Height = 10, CornerRadius = new CornerRadius(3), Background = _gameColors[g.GameId], VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) });
             item.Children.Add(new TextBlock { Text = g.Name, Foreground = Forms.Res("TabText"), FontSize = 12, MaxWidth = 160, TextTrimming = TextTrimming.CharacterEllipsis });
-            _legend.Children.Add(item);
+            // Each entry opens the colour picker on its game.
+            var pick = new Button { Style = Forms.StyleOf("Ghost"), Content = item, Padding = new Thickness(6, 3, 6, 3), Margin = new Thickness(-6, 2, 10, 0), ToolTip = $"Change {g.Name}'s colour" };
+            string id = g.GameId;
+            pick.Click += (_, _) => OpenColors(id);
+            _legend.Children.Add(pick);
         }
-        if (ranking.Count > Palette.Length + 1)
-            _legend.Children.Add(new TextBlock { Text = $"+{ranking.Count - Palette.Length - 1} more", Foreground = Forms.Res("Muted"), FontSize = 12, Margin = new Thickness(0, 4, 0, 0) });
+        if (ranking.Count > shown.Count)
+            _legend.Children.Add(new TextBlock { Text = $"+{ranking.Count - shown.Count} more", Foreground = Forms.Res("Muted"), FontSize = 12, Margin = new Thickness(0, 6, 0, 0) });
         _legend.Visibility = ranking.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -524,15 +544,17 @@ public sealed class StatsPage : UserControl
         head.Children.Add(detail);
         head.Children.Add(name);
 
-        var time = new TextBlock { Text = PlayStats.Format(g.Seconds), Foreground = Forms.Res(leader ? "AccentText" : "Text"), FontSize = 13, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) };
+        // The bar takes the game's chart colour: full and glowing for the leader, softer below it.
+        var c = _gameColorValues.TryGetValue(g.GameId, out var own) ? own : Theme.Accent;
+        var time = new TextBlock { Text = PlayStats.Format(g.Seconds), Foreground = leader ? new SolidColorBrush(c) : Forms.Res("Text"), FontSize = 13, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) };
         var fill = new Border
         {
             Height = 14, CornerRadius = new CornerRadius(7), HorizontalAlignment = HorizontalAlignment.Left,
             Background = leader
-                ? new LinearGradientBrush(Theme.Shade(0.12), Theme.Accent, 0)
-                : new LinearGradientBrush(Theme.A(0x66), Theme.A(0xA6), 0),
+                ? new LinearGradientBrush(Theme.Mix(c, Colors.Black, 0.12), c, 0)
+                : new LinearGradientBrush(Color.FromArgb(0x99, c.R, c.G, c.B), Color.FromArgb(0xD9, c.R, c.G, c.B), 0),
         };
-        if (leader) fill.Effect = new System.Windows.Media.Effects.DropShadowEffect { Color = Theme.Accent, BlurRadius = 12, ShadowDepth = 0, Opacity = 0.35 };
+        if (leader) fill.Effect = new System.Windows.Media.Effects.DropShadowEffect { Color = c, BlurRadius = 12, ShadowDepth = 0, Opacity = 0.35 };
         var bar = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 7, 0, 0) };
         bar.Children.Add(fill);
         bar.Children.Add(time);
