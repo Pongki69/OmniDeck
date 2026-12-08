@@ -11,8 +11,10 @@ namespace RemoteGameStreamer.Host.UI;
 
 /// <summary>
 /// Plays a game's YouTube trailer on its page: with sound, looping, at the best quality YouTube has, with YouTube's controls and overlays hidden. Uses the Edge
-/// WebView2 runtime that comes with Windows. The browser is only created while a trailer is on screen and is
-/// torn down when the page closes or a game starts, so it never runs alongside a game. While OmniDeck isn't the
+/// WebView2 runtime that comes with Windows. The browser is created the first time a trailer is shown and then
+/// kept: each WebView2CompositionControl that is created and disposed leaves about 100 MB and hundreds of threads
+/// behind in OmniDeck, so switching games only navigates the one browser. When the page closes or a game starts it
+/// loads an empty page, hides and is suspended, so nothing plays or draws alongside a game. While OmniDeck isn't the
 /// app in front (Alt+Tab, a game or another program took over) it is muted and paused, and it carries on when
 /// OmniDeck comes back.
 /// </summary>
@@ -20,7 +22,10 @@ public sealed partial class TrailerPlayer : ContentControl
 {
     private const string Host = "trailer.omnideck.local";
     private WebView2CompositionControl? _web;
+    private Task<bool>? _init;
     private Source? _source;
+    /// <summary>What the browser has loaded: the trailer's query, "" for the empty page, null before the first load.</summary>
+    private string? _loaded;
 
     /// <summary>OmniDeck isn't the app in front, so nothing may be heard or played.</summary>
     private bool _away = Application.Current is { } app && !app.Windows.OfType<Window>().Any(w => w.IsActive);
@@ -33,11 +38,7 @@ public sealed partial class TrailerPlayer : ContentControl
             app.Deactivated += (_, _) => SetAway(true);
             app.Activated += (_, _) => SetAway(false);
         }
-        IsVisibleChanged += (_, _) =>
-        {
-            if (!IsVisible) Stop();
-            else if (_source != null) Start();
-        };
+        IsVisibleChanged += (_, _) => Sync();
     }
 
     /// <summary>What to play: one video, a playlist, or a playlist starting at a video.</summary>
@@ -101,10 +102,8 @@ public sealed partial class TrailerPlayer : ContentControl
     /// <summary>Plays <paramref name="source"/>, or stops and clears the player when it's null.</summary>
     public void Show(Source? source)
     {
-        if (source == _source && _web != null) return;
         _source = source;
-        if (source == null) Stop();
-        else if (IsVisible) Start();
+        Sync();
     }
 
     /// <summary>Mutes and pauses the trailer while OmniDeck is in the background, and resumes it after.</summary>
@@ -117,7 +116,7 @@ public sealed partial class TrailerPlayer : ContentControl
 
     private void ApplyAway()
     {
-        if (_web?.CoreWebView2 is not { } core) return;
+        if (_loaded is not { Length: > 0 } || _web?.CoreWebView2 is not { } core) return; // nothing playing: leave it asleep
         try
         {
             core.IsMuted = _away; // immediate, even before the player inside the page is ready for commands
@@ -129,27 +128,56 @@ public sealed partial class TrailerPlayer : ContentControl
         }
     }
 
-    /// <summary>Tears the browser down: no sound, no GPU or CPU use. <see cref="Show"/> brings it back.</summary>
-    public void Stop()
+    /// <summary>
+    /// Brings the browser in line with what should be on screen: the chosen trailer while the player is visible,
+    /// otherwise the empty page, hidden and suspended. Safe to call any number of times, also while starting.
+    /// </summary>
+    private async void Sync()
     {
-        if (_web == null) return;
-        var web = _web;
-        _web = null;
-        Content = null;
+        if (_init == null)
+        {
+            if (!IsVisible || _source == null) return; // never shown: nothing to create or stop
+            _init = Create();
+        }
+        if (!await _init || _web?.CoreWebView2 is not { } core) return;
+
+        // Read the wanted state after the wait: Show and visibility may have changed while the browser started.
+        var source = IsVisible ? _source : null;
+        string want = source == null ? "" : $"v={source.Video}&list={source.List}";
+        if (want == _loaded) return;
+        _loaded = want;
         try
         {
-            web.Dispose();
+            _web.Visibility = source != null ? Visibility.Visible : Visibility.Collapsed;
+            core.IsMuted = _away || source == null;
+            // The page with no video draws nothing and plays nothing, which leaves the browser idle enough to suspend.
+            core.Navigate(source == null
+                ? $"https://{Host}/index.html"
+                : $"https://{Host}/index.html?{want}&play={(_away ? 0 : 1)}");
         }
-        catch (Exception ex) when (ex is IOException or InvalidOperationException or System.Runtime.InteropServices.COMException)
+        catch (Exception ex) when (ex is InvalidOperationException or System.Runtime.InteropServices.COMException)
         {
-            AppLog.Warn($"Trailer player didn't close cleanly: {ex.Message}"); // never take the app down over a video
+            AppLog.Warn($"Trailer couldn't play: {ex.Message}");
         }
     }
 
-    private async void Start()
+    /// <summary>Once the empty page is up, puts the browser to sleep: no CPU or GPU until the next trailer.</summary>
+    private async void SuspendIfStopped(CoreWebView2 core)
     {
-        Stop();
-        if (_source is not { } source) return;
+        if (_loaded != "") return;
+        try
+        {
+            await core.TrySuspendAsync(); // a navigation wakes it again by itself
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.Runtime.InteropServices.COMException)
+        {
+            // Still visible for a moment, or closing: it stays awake on an empty page, which costs nothing much.
+        }
+    }
+
+    /// <summary>Creates the one browser this player keeps. False when it can't, after showing why.</summary>
+    private async Task<bool> Create()
+    {
         var web = new WebView2CompositionControl { DefaultBackgroundColor = System.Drawing.Color.Transparent };
         _web = web;
         Content = web;
@@ -164,7 +192,6 @@ public sealed partial class TrailerPlayer : ContentControl
             var options = new CoreWebView2EnvironmentOptions("--autoplay-policy=no-user-gesture-required");
             var env = await CoreWebView2Environment.CreateAsync(null, folder, options);
             await web.EnsureCoreWebView2Async(env);
-            if (!ReferenceEquals(_web, web)) return; // closed while starting
             var core = web.CoreWebView2;
             core.Settings.AreDevToolsEnabled = false;
             core.Settings.AreDefaultContextMenusEnabled = false;
@@ -182,19 +209,24 @@ public sealed partial class TrailerPlayer : ContentControl
                 if (Uri.TryCreate(e.Uri, UriKind.Absolute, out var u) && u.Scheme == Uri.UriSchemeHttps)
                     Process.Start(new ProcessStartInfo(u.AbsoluteUri) { UseShellExecute = true });
             };
-            core.NavigationCompleted += (_, _) => ApplyAway(); // started while OmniDeck was in the background
-            core.IsMuted = _away;
-            core.Navigate($"https://{Host}/index.html?v={source.Video}&list={source.List}&play={(_away ? 0 : 1)}");
+            core.NavigationCompleted += (_, _) =>
+            {
+                ApplyAway(); // started while OmniDeck was in the background
+                SuspendIfStopped(core);
+            };
+            return true;
         }
         catch (Exception ex) when (ex is WebView2RuntimeNotFoundException or IOException or UnauthorizedAccessException or InvalidOperationException or System.Runtime.InteropServices.COMException)
         {
             AppLog.Warn($"Trailer couldn't play: {ex.Message}");
-            Stop();
+            _web = null;
             Content = new TextBlock
             {
                 Text = "The trailer needs Microsoft Edge WebView2, which comes with Windows 11.", Foreground = Forms.Res("Muted"), FontSize = 13,
                 TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(18),
             };
+            try { web.Dispose(); } catch (Exception) { } // half-made: let go of what there is
+            return false;
         }
     }
 
