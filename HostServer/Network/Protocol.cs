@@ -35,6 +35,8 @@ public static class Protocol
     /// <summary>Sealed video and audio in single-socket mode, so the phone can tell them apart on one socket. Part of the authenticated header.</summary>
     public const byte TypeSealedVideo = 0x21;
     public const byte TypeSealedAudio = 0x22;
+    public const byte TypeInputMode = 0x12;    // phone -> PC: controller and mouse together, or one at a time
+    public const byte TypeInputModeAck = 0x13; // PC -> phone: the mode now in use
 
     public const int HeaderSize = 4;
     public const int HelloSize = 20;   // hdr | pin u32 | videoPort u16 | audioPort u16 (0 = no sound) | maxHeight u16 | fps u8 | bitrateMbps low u8 | codec u8 | profile u8 | bitrateMbps high u8 | features u8
@@ -101,6 +103,10 @@ public static class Protocol
     public const int PongSize = 8;            // hdr | id u32
     public const int PrefsSize = 10;          // hdr | token u32 | theme u8 | flags u8
     public const int PrefsReplySize = 6;      // hdr | theme u8 | reserved u8
+    public const int InputModeSize = 9;       // hdr | token u32 | mode u8
+    public const int InputModeAckSize = 5;    // hdr | mode u8
+    /// <summary>Input mode: mouse or keyboard unplugs the virtual controller (the default), or both stay connected.</summary>
+    public const byte InputModeOneAtATime = 0, InputModeTogether = 1;
     /// <summary>Prefs flag: the phone's theme was changed on the phone since the last sync, so the PC adopts it.</summary>
     public const byte PrefsThemeChanged = 0x01;
     /// <summary>Prefs flags from newer phones: the performance overlay is on, and playback is smooth (valid with <see cref="PrefsHasOptions"/>).</summary>
@@ -304,6 +310,27 @@ public static class Protocol
             options ? (d[9] & PrefsOverlayOn) != 0 : null, options ? (d[9] & PrefsSmoothPlayback) != 0 : null,
             (d[9] & PrefsSeparateOverlays) != 0,
             (d[9] & PrefsSeparateOverlays) != 0 && (d[9] & PrefsSetPcOverlay) != 0 ? (d[9] & PrefsPcOverlayOn) != 0 : null);
+    }
+
+    /// <summary>The phone's input mode: true keeps the virtual controller connected while its mouse and keyboard are used.</summary>
+    public static (uint Token, bool Together) ReadInputMode(ReadOnlySpan<byte> d) =>
+        (BinaryPrimitives.ReadUInt32LittleEndian(d[4..]), d[8] == InputModeTogether);
+
+    public static byte[] BuildInputMode(uint token, bool together)
+    {
+        var d = new byte[InputModeSize];
+        WriteHeader(d, TypeInputMode);
+        BinaryPrimitives.WriteUInt32LittleEndian(d.AsSpan(4), token);
+        d[8] = together ? InputModeTogether : InputModeOneAtATime;
+        return d;
+    }
+
+    public static byte[] BuildInputModeAck(bool together)
+    {
+        var d = new byte[InputModeAckSize];
+        WriteHeader(d, TypeInputModeAck);
+        d[4] = together ? InputModeTogether : InputModeOneAtATime;
+        return d;
     }
 
     public static byte[] BuildPrefsReply(byte theme)

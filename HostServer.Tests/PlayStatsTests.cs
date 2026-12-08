@@ -92,8 +92,27 @@ public class PlayStatsTests
         Assert.Equal(3600, week.Buckets[1].Seconds, 3); // Tuesday
         Assert.Equal(7200, week.PreviousTotalSeconds, 3);
         Assert.Equal(12, PlayStats.Compute(sessions, StatsPeriod.Year, Now).Buckets.Count);
-        Assert.Equal(24, PlayStats.Compute(sessions, StatsPeriod.Day, Now).Buckets.Count);
+        Assert.Empty(PlayStats.Compute(sessions, StatsPeriod.Day, Now).Buckets); // nothing today, so no session bars
         Assert.Equal(31, PlayStats.Compute(sessions, StatsPeriod.Month, Now).Buckets.Count);
+    }
+
+    [Fact]
+    public void Today_chart_has_one_whole_bar_per_session_not_one_per_hour()
+    {
+        var sessions = new[]
+        {
+            S("b", new DateTime(2026, 12, 9, 13, 10, 0), 1.5),  // 13:10 to 14:40, crosses two hours
+            S("a", new DateTime(2026, 12, 8, 23, 0, 0), 2),     // from yesterday: only 00:00 to 01:00 is today
+            S("a", new DateTime(2026, 12, 7, 10, 0, 0), 1),     // not today
+        };
+        var bars = PlayStats.Compute(sessions, StatsPeriod.Day, Now).Buckets;
+        Assert.Equal(2, bars.Count);
+        Assert.Equal("00:00", bars[0].Label);
+        Assert.Equal(3600, bars[0].Seconds, 3);
+        Assert.Equal("13:10", bars[1].Label);
+        Assert.Equal(5400, bars[1].Seconds, 3);
+        Assert.Equal(new DateTime(2026, 12, 9, 14, 40, 0), bars[1].End);
+        Assert.Equal("b", Assert.Single(bars[1].Games).GameId);
     }
 
     [Fact]
@@ -135,5 +154,17 @@ public class PlayStatsTests
         var s = Assert.Single(ended).Session;
         Assert.Equal(30, s.RunSeconds);
         Assert.Equal(0, s.ActiveSeconds); // unfocused: not "play", but the program ran
+    }
+
+    [Fact]
+    public void Chart_colour_hex_codes_are_read_in_the_usual_forms()
+    {
+        Assert.True(RemoteGameStreamer.Host.UI.HexColor.TryParse("#33aaff", out var c));
+        Assert.Equal("#33AAFF", RemoteGameStreamer.Host.UI.HexColor.Format(c));
+        Assert.True(RemoteGameStreamer.Host.UI.HexColor.TryParse("3AF", out c));
+        Assert.Equal("#33AAFF", RemoteGameStreamer.Host.UI.HexColor.Format(c));
+        Assert.False(RemoteGameStreamer.Host.UI.HexColor.TryParse("#33AAF", out _));
+        Assert.False(RemoteGameStreamer.Host.UI.HexColor.TryParse("blue", out _));
+        Assert.False(RemoteGameStreamer.Host.UI.HexColor.TryParse(null, out _));
     }
 }

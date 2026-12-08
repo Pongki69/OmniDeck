@@ -12,7 +12,9 @@ namespace RemoteGameStreamer.Host.UI;
 /// <summary>
 /// Plays a game's YouTube trailer on its page: with sound, looping, at the best quality YouTube has, with YouTube's controls and overlays hidden. Uses the Edge
 /// WebView2 runtime that comes with Windows. The browser is only created while a trailer is on screen and is
-/// torn down when the page closes or a game starts, so it never runs alongside a game.
+/// torn down when the page closes or a game starts, so it never runs alongside a game. While OmniDeck isn't the
+/// app in front (Alt+Tab, a game or another program took over) it is muted and paused, and it carries on when
+/// OmniDeck comes back.
 /// </summary>
 public sealed partial class TrailerPlayer : ContentControl
 {
@@ -20,9 +22,17 @@ public sealed partial class TrailerPlayer : ContentControl
     private WebView2CompositionControl? _web;
     private Source? _source;
 
+    /// <summary>OmniDeck isn't the app in front, so nothing may be heard or played.</summary>
+    private bool _away = Application.Current is { } app && !app.Windows.OfType<Window>().Any(w => w.IsActive);
+
     public TrailerPlayer()
     {
         Focusable = false;
+        if (Application.Current is { } app)
+        {
+            app.Deactivated += (_, _) => SetAway(true);
+            app.Activated += (_, _) => SetAway(false);
+        }
         IsVisibleChanged += (_, _) =>
         {
             if (!IsVisible) Stop();
@@ -97,6 +107,28 @@ public sealed partial class TrailerPlayer : ContentControl
         else if (IsVisible) Start();
     }
 
+    /// <summary>Mutes and pauses the trailer while OmniDeck is in the background, and resumes it after.</summary>
+    private void SetAway(bool away)
+    {
+        if (_away == away) return;
+        _away = away;
+        ApplyAway();
+    }
+
+    private void ApplyAway()
+    {
+        if (_web?.CoreWebView2 is not { } core) return;
+        try
+        {
+            core.IsMuted = _away; // immediate, even before the player inside the page is ready for commands
+            _ = core.ExecuteScriptAsync(_away ? "window.odSet && odSet(false)" : "window.odSet && odSet(true)");
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.Runtime.InteropServices.COMException)
+        {
+            // The browser is closing; there is nothing left to pause.
+        }
+    }
+
     /// <summary>Tears the browser down: no sound, no GPU or CPU use. <see cref="Show"/> brings it back.</summary>
     public void Stop()
     {
@@ -150,7 +182,9 @@ public sealed partial class TrailerPlayer : ContentControl
                 if (Uri.TryCreate(e.Uri, UriKind.Absolute, out var u) && u.Scheme == Uri.UriSchemeHttps)
                     Process.Start(new ProcessStartInfo(u.AbsoluteUri) { UseShellExecute = true });
             };
-            core.Navigate($"https://{Host}/index.html?v={source.Video}&list={source.List}");
+            core.NavigationCompleted += (_, _) => ApplyAway(); // started while OmniDeck was in the background
+            core.IsMuted = _away;
+            core.Navigate($"https://{Host}/index.html?v={source.Video}&list={source.List}&play={(_away ? 0 : 1)}");
         }
         catch (Exception ex) when (ex is WebView2RuntimeNotFoundException or IOException or UnauthorizedAccessException or InvalidOperationException or System.Runtime.InteropServices.COMException)
         {
@@ -181,7 +215,9 @@ public sealed partial class TrailerPlayer : ContentControl
         const okV = /^[A-Za-z0-9_-]{11}$/.test(v), okL = /^[A-Za-z0-9_-]{2,64}$/.test(list);
         // YouTube shows previous / pause / next buttons, with a thin line through them, over every embedded video
         // for its first few seconds, whatever the player settings; an embed can't turn them off. They fade by themselves.
-        const common = 'autoplay=1&loop=1&rel=0&playsinline=1&controls=0&disablekb=1&fs=0&iv_load_policy=3&cc_load_policy=0&vq=hd2160';
+        // enablejsapi lets odSet() below pause and resume the player while OmniDeck is in the background.
+        const playing0 = q.get('play') !== '0';
+        const common = 'enablejsapi=1&origin=' + encodeURIComponent(location.origin) + '&autoplay=' + (playing0 ? 1 : 0) + '&loop=1&rel=0&playsinline=1&controls=0&disablekb=1&fs=0&iv_load_policy=3&cc_load_policy=0&vq=hd2160';
         const PlayerWidth = 3840; // device pixels YouTube should see: asks for its 4K stream, or the best below it
         function fit(f) {
           const w = document.body.clientWidth, h = document.body.clientHeight + 180;
@@ -201,6 +237,13 @@ public sealed partial class TrailerPlayer : ContentControl
           fit(f);
           document.body.appendChild(f);
           window.addEventListener('resize', () => fit(f));
+          // Pause or play. The player ignores commands until it has loaded, so the wanted state is sent again
+          // a few times after each change and after the frame loads.
+          let want = playing0;
+          const send = () => f.contentWindow && f.contentWindow.postMessage(JSON.stringify({ event: 'command', func: want ? 'playVideo' : 'pauseVideo', args: [] }), '*');
+          const sendSoon = () => [0, 400, 1200, 3000].forEach(ms => setTimeout(send, ms));
+          window.odSet = play => { want = play; sendSoon(); };
+          f.addEventListener('load', sendSoon);
         }
         </script></body></html>
         """;

@@ -83,7 +83,12 @@ public sealed class StatsPage : UserControl
         foreach (var caption in new[] { "TOTAL PLAYTIME", "SESSIONS", "DAILY AVERAGE", "LONGEST SESSION", "STREAK" })
             _tiles.Children.Add(Tile(caption));
 
-        _chartCard = new Border { Style = Forms.StyleOf("CardBorder"), Padding = new Thickness(26, 22, 26, 20), Child = Stack(_chartTitle, _chartNote, _chart, _legend) };
+        var chartHead = new DockPanel();
+        var colorPicker = ChartColorPicker();
+        DockPanel.SetDock(colorPicker, Dock.Right);
+        chartHead.Children.Add(colorPicker);
+        chartHead.Children.Add(_chartTitle);
+        _chartCard = new Border { Style = Forms.StyleOf("CardBorder"), Padding = new Thickness(26, 22, 26, 20), Child = Stack(chartHead, _chartNote, _chart, _legend) };
         _wholePeriod.Style = Forms.StyleOf("Ghost");
         _wholePeriod.Click += (_, _) => Select(null);
         var rankHead = new DockPanel();
@@ -131,6 +136,57 @@ public sealed class StatsPage : UserControl
         };
         _app.Library.Changed += () => Dispatcher.BeginInvoke(() => { if (IsVisible) Refresh(); });
     }
+
+    /// <summary>
+    /// The chart's main colour, typed as a hex code: the most-played game's bars and legend take it. Empty goes back
+    /// to the theme accent. Other games keep their own colours, so they still tell apart.
+    /// </summary>
+    private FrameworkElement ChartColorPicker()
+    {
+        var swatch = new Border { Width = 18, Height = 18, CornerRadius = new CornerRadius(5), BorderBrush = Forms.Res("Rim"), BorderThickness = new Thickness(1), Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
+        var box = new TextBox { Width = 96, VerticalAlignment = VerticalAlignment.Center, ToolTip = "A hex colour such as #33AAFF for the chart. Leave empty for the theme colour.", MaxLength = 9 };
+        void Show()
+        {
+            box.Text = _app.Settings.Current.ChartColor ?? "";
+            swatch.Background = LeaderBrush();
+        }
+        void Apply()
+        {
+            string text = box.Text.Trim();
+            string? value = null;
+            if (text.Length > 0)
+            {
+                if (!HexColor.TryParse(text, out var c))
+                {
+                    Toast.Show("Use a hex colour like #33AAFF, or leave it empty for the theme colour");
+                    Show();
+                    return;
+                }
+                value = HexColor.Format(c);
+            }
+            if (value == _app.Settings.Current.ChartColor) { Show(); return; }
+            _app.Settings.Current.ChartColor = value;
+            _app.Settings.Save();
+            Show();
+            Refresh();
+        }
+        box.LostKeyboardFocus += (_, _) => Apply();
+        box.KeyDown += (_, e) =>
+        {
+            if (e.Key == System.Windows.Input.Key.Enter) { Apply(); e.Handled = true; }
+            else if (e.Key == System.Windows.Input.Key.Escape) { Show(); e.Handled = true; }
+        };
+        Show();
+        var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Top };
+        row.Children.Add(new TextBlock { Text = "Chart colour", Foreground = Forms.Res("Muted"), FontSize = 13, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) });
+        row.Children.Add(swatch);
+        row.Children.Add(box);
+        return row;
+    }
+
+    /// <summary>The most-played game's colour: the chart colour picked here, or the theme accent.</summary>
+    private Brush LeaderBrush() =>
+        HexColor.TryParse(_app.Settings.Current.ChartColor, out var c) ? new SolidColorBrush(c) : Forms.Res("Accent");
 
     private static StackPanel Stack(params UIElement[] children)
     {
@@ -190,7 +246,7 @@ public sealed class StatsPage : UserControl
         // Each game keeps one colour for the period, by its rank: the leader in the accent.
         _gameColors.Clear();
         for (int i = 0; i < stats.Ranking.Count; i++)
-            _gameColors[stats.Ranking[i].GameId] = i == 0 ? Forms.Res("Accent") : i <= Palette.Length ? new SolidColorBrush(Palette[i - 1]) : Forms.Res("Dim");
+            _gameColors[stats.Ranking[i].GameId] = i == 0 ? LeaderBrush() : i <= Palette.Length ? new SolidColorBrush(Palette[i - 1]) : Forms.Res("Dim");
         if (_selected is { } picked && stats.Buckets.All(b => b.Start != picked)) _selected = null;
         string span = _period switch
         {
@@ -208,7 +264,7 @@ public sealed class StatsPage : UserControl
 
         _chartTitle.Text = _period switch
         {
-            StatsPeriod.Day => "Today, hour by hour",
+            StatsPeriod.Day => "Today, session by session",
             StatsPeriod.Week => "This week, day by day",
             StatsPeriod.Month => $"{stats.From:MMMM}, day by day",
             _ => $"{stats.From:yyyy}, month by month",
@@ -329,7 +385,7 @@ public sealed class StatsPage : UserControl
     {
         _chart.Children.Clear();
         _chart.ColumnDefinitions.Clear();
-        double max = NiceCeiling(Math.Max(60, buckets.Max(b => b.Seconds)));
+        double max = NiceCeiling(Math.Max(60, buckets.Count == 0 ? 0 : buckets.Max(b => b.Seconds)));
 
         // The time scale: a line at half and at the top, labelled, behind the bars.
         foreach (double share in new[] { 0.5, 1.0 })
@@ -508,4 +564,22 @@ public sealed class StatsPage : UserControl
         if (entry != null) button.Click += (_, _) => OpenGameRequested?.Invoke(entry);
         return button;
     }
+}
+
+/// <summary>Hex colour codes typed by the user: "#33AAFF", "33aaff" or the short "#3AF".</summary>
+public static class HexColor
+{
+    public static bool TryParse(string? text, out Color color)
+    {
+        color = default;
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        string hex = text.Trim().TrimStart('#');
+        if (hex.Length == 3) hex = string.Concat(hex.Select(ch => new string(ch, 2)));
+        if (hex.Length != 6 || !uint.TryParse(hex, System.Globalization.NumberStyles.HexNumber, null, out uint v)) return false;
+        color = Color.FromRgb((byte)(v >> 16), (byte)(v >> 8), (byte)v);
+        return true;
+    }
+
+    /// <summary>"#33AAFF".</summary>
+    public static string Format(Color c) => $"#{c.R:X2}{c.G:X2}{c.B:X2}";
 }

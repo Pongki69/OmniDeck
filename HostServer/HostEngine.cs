@@ -94,6 +94,9 @@ public sealed class HostEngine : IDisposable
     /// <summary>The phone's performance overlay and playback settings, which the PC copies. Network thread; may repeat.</summary>
     public event Action<bool?, bool>? PhoneOptions;
 
+    /// <summary>The phone set "One input at a time" (true) or controller and mouse together (false). Network thread.</summary>
+    public event Action<bool>? PhoneExclusiveInput;
+
     /// <summary>The phone's theme colour changed there, so the PC adopts it (index into the shared list). Network thread.</summary>
     public event Action<byte>? PhoneTheme;
 
@@ -229,6 +232,11 @@ public sealed class HostEngine : IDisposable
                     return prefs.Theme;
                 }
                 return (byte)(PcTheme?.Invoke() ?? 0);
+            };
+            sessions.InputModeHandler = together =>
+            {
+                ExclusiveInput = !together;
+                PhoneExclusiveInput?.Invoke(!together);
             };
             sessions.PasswordRequired = () => Access?.Invoke()?.PasswordKey is { Length: > 0 };
             sessions.SessionStarted += OnSessionStarted;

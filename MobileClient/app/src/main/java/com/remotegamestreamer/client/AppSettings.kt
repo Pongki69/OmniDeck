@@ -150,6 +150,20 @@ class AppSettings(context: Context) {
 
     /** True uses touch dragging for the camera; false reserves it for a physical right stick. */
     /** The Mouse button's touch style: false = Mouse (double-tap right-clicks, hold drags), true = Trackpad (laptop gestures). */
+    /**
+     * Controller and mouse together: the PC keeps the virtual Xbox controller connected while the phone's mouse
+     * and keyboard are used, for games that don't switch by themselves. Null until set here: the PC's
+     * "One input at a time" switch decides.
+     */
+    var controllerWithMouse: Boolean?
+        get() = if (prefs.contains("controllerWithMouse")) prefs.getBoolean("controllerWithMouse", false) else null
+        set(v) = prefs.edit().apply { if (v == null) remove("controllerWithMouse") else putBoolean("controllerWithMouse", v) }.apply()
+
+    /** The Stats chart's main colour as "#RRGGBB", for the most-played game. Null: the usual blue. */
+    var chartColor: String?
+        get() = prefs.getString("chartColor", null)?.takeIf { parseHexColor(it) != null }
+        set(v) = prefs.edit().apply { if (v == null) remove("chartColor") else putString("chartColor", v) }.apply()
+
     var trackpadStyle: Boolean
         get() = prefs.getBoolean("trackpadStyle", false)
         set(v) = prefs.edit().putBoolean("trackpadStyle", v).apply()
@@ -323,6 +337,19 @@ class AppSettings(context: Context) {
     }
 
     companion object {
+        /**
+         * A typed hex colour ("#33AAFF", "33aaff" or the short "#3AF") as opaque ARGB, or null when it isn't one.
+         */
+        fun parseHexColor(text: String?): Long? {
+            var hex = text?.trim()?.removePrefix("#") ?: return null
+            if (hex.length == 3) hex = hex.map { "$it$it" }.joinToString("")
+            if (hex.length != 6 || hex.any { Character.digit(it, 16) < 0 }) return null
+            return 0xFF000000L or hex.toLong(16)
+        }
+
+        /** "#33AAFF". */
+        fun formatHexColor(argb: Long): String = "#%06X".format(argb and 0xFFFFFF)
+
         private const val HOST_KEY_PREFIX = "hostKey_"
         const val MAX_SAVED_PCS = 24
         private const val HUD_PRESET_PREFIX = "hudPreset_"

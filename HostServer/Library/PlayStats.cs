@@ -7,7 +7,7 @@ public enum StatsPeriod { Day, Week, Month, Year }
 public sealed record GameTotal(string GameId, string Name, double Seconds, int Sessions, double Share);
 
 /// <summary>
-/// One bar of the chart: an hour of the day, a day of the week or month, or a month of the year.
+/// One bar of the chart: a session of today (whole, never cut into hours), a day of the week or month, or a month of the year.
 /// <paramref name="Games"/> splits it by game, most played first, so the bar can show who filled it.
 /// </summary>
 public sealed record StatsBucket(string Label, double Seconds, DateTime Start = default, DateTime End = default, IReadOnlyList<GameTotal>? Games = null)
@@ -128,12 +128,10 @@ public static class PlayStats
 
     private static List<StatsBucket> Buckets(IReadOnlyCollection<GameSession> sessions, StatsPeriod period, DateTime from, DateTime to)
     {
+        if (period == StatsPeriod.Day) return SessionBuckets(sessions, from, to);
         var edges = new List<(string Label, DateTime Start, DateTime End)>();
         switch (period)
         {
-            case StatsPeriod.Day:
-                for (int h = 0; h < 24; h++) edges.Add((h % 6 == 0 ? $"{h:00}:00" : "", from.AddHours(h), from.AddHours(h + 1)));
-                break;
             case StatsPeriod.Week:
                 for (int d = 0; d < 7; d++) edges.Add((from.AddDays(d).ToString("ddd"), from.AddDays(d), from.AddDays(d + 1)));
                 break;
@@ -150,6 +148,29 @@ public static class PlayStats
             var games = RankingIn(sessions, e.Start, e.End);
             return new StatsBucket(e.Label, games.Sum(g => g.Seconds), e.Start, e.End, games);
         }).ToList();
+    }
+
+    /// <summary>
+    /// Today's chart: one bar per session, in the order they started, labelled with the start time. A session
+    /// that began yesterday or runs past midnight shows only its part inside today.
+    /// </summary>
+    private static List<StatsBucket> SessionBuckets(IReadOnlyCollection<GameSession> sessions, DateTime from, DateTime to)
+    {
+        var bars = new List<StatsBucket>();
+        foreach (var (id, name, s) in sessions)
+        {
+            double inside = SecondsIn(s, from, to);
+            if (inside <= 0) continue;
+            var start = s.Start > from ? s.Start : from;
+            var end = s.End < to ? s.End : to;
+            if (end < start) end = start;
+            bars.Add(new StatsBucket(start.ToString("HH:mm"), inside, start, end, new[] { new GameTotal(id, name, inside, 1, 1) }));
+        }
+        bars.Sort((a, b) => a.Start.CompareTo(b.Start));
+        // Start is how a clicked bar is found again, so two sessions starting together get distinct ones.
+        for (int i = 1; i < bars.Count; i++)
+            if (bars[i].Start <= bars[i - 1].Start) bars[i] = bars[i] with { Start = bars[i - 1].Start.AddTicks(1) };
+        return bars;
     }
 
     /// <summary>Games ranked by time inside [from, to): what a clicked bar shows beside the chart.</summary>

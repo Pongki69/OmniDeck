@@ -617,4 +617,23 @@ class PlaybackHintTest {
         val w = Protocol.parseWelcome(hex("4F440201" + "00003C01" + "78563412" + "8007" + "3804" + "80BB0000"), 20)!!
         assertEquals(Protocol.PLAYBACK_HINT_NONE, w.playbackHint)
     }
+
+    @Test
+    fun inputModeMatchesThePc() {
+        val d = Protocol.buildInputMode(0x01020304, together = true)
+        assertArrayEquals(byteArrayOf('O'.code.toByte(), 'D'.code.toByte(), 0x12, 1, 4, 3, 2, 1, 1), d)
+        val ack = byteArrayOf('O'.code.toByte(), 'D'.code.toByte(), 0x13, 1, 0)
+        assertEquals(false, Protocol.parseInputModeAck(ack, ack.size))
+        assertEquals(null, Protocol.parseInputModeAck(ack, 4))
+    }
+
+    @Test
+    fun hexChartColoursAreRead() {
+        assertEquals(0xFF33AAFFL, AppSettings.parseHexColor("#33aaff"))
+        assertEquals(0xFF33AAFFL, AppSettings.parseHexColor(" 33AAFF "))
+        assertEquals(0xFF33AAFFL, AppSettings.parseHexColor("#3AF"))
+        assertEquals(null, AppSettings.parseHexColor("#33AAF"))
+        assertEquals(null, AppSettings.parseHexColor("#GGGGGG"))
+        assertEquals("#33AAFF", AppSettings.formatHexColor(0xFF33AAFFL))
+    }
 }

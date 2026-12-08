@@ -160,6 +160,7 @@ class StreamActivity : Activity() {
         if (!phoneOverlay) overlayView?.let { streamRoot.removeView(it); overlayView = null }
         // Theme, overlay and playback go to the PC as well, as they do when the stream starts.
         syncPrefsWithPc()
+        syncInputModeWithPc()
     }
 
     /**
@@ -185,6 +186,23 @@ class StreamActivity : Activity() {
             val name = names.getOrNull(theme) ?: return@syncPrefs
             settings.syncThemeColor(name)
             runOnUiThread { OmniDeckAccent.select(name) }
+        }
+    }
+
+    /** Controller and mouse together, or one at a time, as set on this phone. Left to the PC until set here. */
+    @Volatile private var sentInputMode: Boolean? = null
+
+    private fun syncInputModeWithPc() {
+        val sender = keyboard ?: return
+        val together = settings.controllerWithMouse ?: return
+        if (together == sentInputMode) return
+        sentInputMode = together
+        sender.setInputMode(together) { confirmed ->
+            if (confirmed) return@setInputMode
+            sentInputMode = null
+            runOnUiThread {
+                Toast.makeText(this, "Update OmniDeck on the PC to use \"Controller and mouse together\".", Toast.LENGTH_LONG).show()
+            }
         }
     }
 
@@ -402,7 +420,9 @@ class StreamActivity : Activity() {
                 keyboard = KeyboardSender(client.controlIn, welcome.token, client.keys, ::onKeyboardResult).apply {
                     measurePing = settings.phoneOverlayFor(pcProfile)
                 }
+                sentInputMode = null // a new session: the PC needs telling again
                 syncPrefsWithPc()
+                syncInputModeWithPc()
                 keyBar.post {
                     keyBar.extendedKeys = welcome.extendedKeys
                     updateKeyBar()

@@ -57,7 +57,21 @@ public sealed class VirtualPadManager : IPadSink, IDisposable
     /// show pad or keyboard prompts (and some that take only one) see a keyboard-and-mouse player; the next
     /// controller input plugs it back in, and the phone's mouse is ignored while the controller is in use.
     /// </summary>
-    public bool ExclusiveInput { get; set; } = true;
+    public bool ExclusiveInput
+    {
+        get => _exclusive;
+        set
+        {
+            lock (_sync)
+            {
+                _exclusive = value;
+                // Both together from now on: a controller unplugged for the mouse comes straight back.
+                if (!value && _padHidden) ShowPadLocked();
+            }
+        }
+    }
+
+    private volatile bool _exclusive = true;
 
     /// <summary>The controller was unplugged (false) or plugged back in (true) because the input in use changed. Raised under the pad lock: keep it short.</summary>
     public event Action<bool>? ControllerShownChanged;

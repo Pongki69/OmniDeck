@@ -52,6 +52,12 @@ public sealed class SessionManager
     /// </summary>
     public Func<Protocol.Prefs, byte>? PrefsHandler { get; set; }
 
+    /// <summary>
+    /// The phone chose its input mode: true keeps the virtual controller connected while its mouse and keyboard are
+    /// used. Raised on the network thread; may be retried, so it must be idempotent.
+    /// </summary>
+    public Action<bool>? InputModeHandler { get; set; }
+
     public SessionInfo? Current { get { lock (_lock) return _session; } }
 
     /// <summary>Handles one datagram. Returns a reply to send to <paramref name="from"/>, or null.</summary>
@@ -99,6 +105,16 @@ public sealed class SessionManager
                 }
                 // Outside the lock: the handler saves settings. Without one, there is nothing to share.
                 return PrefsHandler is { } handler ? Protocol.BuildPrefsReply(handler(prefs)) : null;
+
+            case Protocol.TypeInputMode when d.Length == Protocol.InputModeSize:
+                var (modeToken, together) = Protocol.ReadInputMode(d);
+                lock (_lock)
+                {
+                    if (_session is not { } s || !s.Control.Equals(from) || modeToken != s.Token) return null;
+                    _lastPacketMs = nowMs;
+                }
+                InputModeHandler?.Invoke(together);
+                return Protocol.BuildInputModeAck(together);
 
             default:
                 return null;

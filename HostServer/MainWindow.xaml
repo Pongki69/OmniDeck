@@ -601,14 +601,15 @@
                 </Border>
             </Grid>
 
-            <!-- Quick menu: slides over from the right on top of any page -->
-            <Grid x:Name="QuickLayer" Grid.RowSpan="2" Visibility="Collapsed" Panel.ZIndex="40">
+            <!-- Quick menu: slides over from the right on top of any page. It covers the title bar's drag strip, so it takes
+                 clicks there itself (inherited by its Close button); otherwise Windows treats them as dragging the window. -->
+            <Grid x:Name="QuickLayer" Grid.RowSpan="2" Visibility="Collapsed" Panel.ZIndex="40" WindowChrome.IsHitTestVisibleInChrome="True">
                 <Border x:Name="QuickScrim" Background="{StaticResource Scrim}" MouseLeftButtonDown="OnQuickScrimClick" />
                 <ContentControl x:Name="QuickHost" Focusable="False" HorizontalAlignment="Right" />
             </Grid>
 
             <!-- Modal layer for the confirm sheet and on-screen keyboard: traps focus until closed -->
-            <Grid x:Name="OverlayLayer" Grid.RowSpan="2" Visibility="Collapsed" Panel.ZIndex="50">
+            <Grid x:Name="OverlayLayer" Grid.RowSpan="2" Visibility="Collapsed" Panel.ZIndex="50" WindowChrome.IsHitTestVisibleInChrome="True">
                 <Border Background="{StaticResource Scrim}" MouseLeftButtonDown="OnOverlayScrimClick" />
                 <ContentControl x:Name="OverlayHost" Focusable="False" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="24" />
             </Grid>

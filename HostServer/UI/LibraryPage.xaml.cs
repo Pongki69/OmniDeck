@@ -1037,6 +1037,7 @@ public partial class LibraryPage : UserControl
     /// A game with a trailer plays it, with sound and looping, on the right of the title and buttons; the cover stays on
     /// the left. Narrow windows have no room for it, so it stays off there.
     /// </summary>
+    /// <remarks>Nothing plays while a game runs; <see cref="TrailerPlayer"/> also pauses whenever OmniDeck isn't in front.</remarks>
     private void ShowTrailer(GameEntry g)
     {
         var source = TrailerPlayer.Parse(g.TrailerUrl);
@@ -1045,7 +1046,9 @@ public partial class LibraryPage : UserControl
         TrailerGap.Width = new GridLength(show ? 32 : 0);
         TrailerColumn.Width = show ? new GridLength(1.8, GridUnitType.Star) : new GridLength(0);
         TrailerBox.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-        Trailer.Show(show ? source : null);
+        // Never alongside a game: the page refreshes when the game starts, which would otherwise start it again.
+        // It comes back by itself once the game closes (the page refreshes then too).
+        Trailer.Show(show && _app.Tracker.ActiveGame == null ? source : null);
     }
 
     private bool _iconArt;

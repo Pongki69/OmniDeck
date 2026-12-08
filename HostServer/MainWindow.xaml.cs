@@ -139,6 +139,7 @@ public partial class MainWindow : Window
         _engine.PhoneTheme += OnPhoneTheme;
         _engine.PhoneRequested += OnPhoneRequested;
         _engine.PhoneOptions += OnPhoneOptions;
+        _engine.PhoneExclusiveInput += OnPhoneExclusiveInput;
         _engine.PcTheme = () => (byte)_app.Settings.Current.ThemeColor;
         ConfirmButtons.Changed += UpdatePrompts;
         _app.Tracker.GameRunningChanged += OnGameRunningChanged;
@@ -669,6 +670,17 @@ public partial class MainWindow : Window
         if (!changed) return;
         _app.Settings.Save();
         _settings.RefreshIfShown();
+    });
+
+    /// <summary>"One input at a time" as set on the phone (the engine already uses it): saved so the PC's switch matches.</summary>
+    private void OnPhoneExclusiveInput(bool exclusive) => Dispatcher.BeginInvoke(() =>
+    {
+        var s = _app.Settings.Current;
+        if (s.ExclusiveInput == exclusive) return;
+        s.ExclusiveInput = exclusive;
+        _app.Settings.Save();
+        _settings.RefreshIfShown();
+        Toast.Show(exclusive ? "Set from your phone: one input at a time" : "Set from your phone: controller and mouse together");
     });
 
     /// <summary>

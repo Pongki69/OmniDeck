@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -238,6 +239,12 @@ private fun DisplaySection(settings: AppSettings, modifier: Modifier) {
             "Mouse: tap to click, double-tap to right-click, touch and hold to drag. " +
                 "Trackpad: like a laptop. Tap to click, double-tap to double-click, tap then drag to drag, two-finger tap to right-click.",
         )
+        SwitchRow(
+            "Controller and mouse together",
+            "Keep the controller connected on the PC while you use the mouse or keyboard, for games that don't switch between them by themselves. " +
+                "Off: the mouse or keyboard unplugs the controller, and the controller brings it back.",
+            settings.controllerWithMouse ?: false,
+        ) { settings.controllerWithMouse = it }
         SwitchRow("Lock joystick in place", "Keep the left stick in one position", settings.stickLocked) { settings.stickLocked = it }
         SliderRow("Camera left / right", settings.cameraSensitivityPercent, AppSettings.MIN_CAMERA_SENSITIVITY, AppSettings.MAX_CAMERA_SENSITIVITY, { "$it%" }) {
             settings.cameraSensitivityPercent = it
@@ -280,6 +287,7 @@ private fun AppearanceSection(settings: AppSettings, modifier: Modifier) {
             }
         }
         Caption("The same colours as the PC app. Pick the one you use there to match.")
+        ChartColorRow(settings)
         Divider()
         SwitchRow("Intro animation", "Play the logo animation, with its sound, when the app opens. Tap it to skip.", settings.introAnimation) {
             settings.introAnimation = it
@@ -633,6 +641,36 @@ internal fun SliderRow(label: String, initial: Int, min: Int, max: Int, valueTex
             current = fromPosition(it).coerceIn(min, max)
             onChange(current)
         }, valueRange = if (curved) 0f..1f else min.toFloat()..max.toFloat())
+    }
+}
+
+/** The Stats chart's main colour, typed as a hex code, with a swatch. Empty goes back to the usual blue. */
+@Composable
+private fun ChartColorRow(settings: AppSettings) {
+    var text by remember { mutableStateOf(settings.chartColor ?: "") }
+    val parsed = AppSettings.parseHexColor(text)
+    val invalid = text.isNotBlank() && parsed == null
+    Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text("Stats chart colour", style = MaterialTheme.typography.bodyLarge)
+            Text(if (invalid) "Use a hex code like #33AAFF" else "For the most-played game. Leave empty for the usual blue.",
+                style = MaterialTheme.typography.bodySmall,
+                color = if (invalid) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Box(Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)).background(Color(parsed ?: 0xFF338CEDL)))
+        androidx.compose.material3.OutlinedTextField(
+            value = text,
+            onValueChange = { v ->
+                text = v.take(7)
+                val c = AppSettings.parseHexColor(text)
+                if (text.isBlank()) settings.chartColor = null
+                else if (c != null) settings.chartColor = AppSettings.formatHexColor(c)
+            },
+            singleLine = true,
+            isError = invalid,
+            placeholder = { Text("#338CED") },
+            modifier = Modifier.width(120.dp).padding(start = 10.dp),
+        )
     }
 }
 

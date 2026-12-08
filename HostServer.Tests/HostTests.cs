@@ -677,6 +677,25 @@ public class SessionTests
     }
 
     [Fact]
+    public void Input_mode_from_the_session_phone_is_applied_and_acknowledged()
+    {
+        var s = new SessionManager(new RecordingPad(), Pin, Params);
+        bool? seen = null;
+        s.InputModeHandler = together => seen = together;
+        uint token = Connect(s);
+
+        Assert.Equal(Convert.FromHexString("4F44120144332211" + "01"), Protocol.BuildInputMode(0x11223344, true));
+        Assert.Equal(Protocol.BuildInputModeAck(true), s.HandleDatagram(Protocol.BuildInputMode(token, true), Phone, 1));
+        Assert.True(seen);
+        Assert.Equal(Protocol.BuildInputModeAck(false), s.HandleDatagram(Protocol.BuildInputMode(token, false), Phone, 1));
+        Assert.False(seen);
+        seen = null;
+        Assert.Null(s.HandleDatagram(Protocol.BuildInputMode(token + 1, true), Phone, 1));
+        Assert.Null(s.HandleDatagram(Protocol.BuildInputMode(token, true), new IPEndPoint(IPAddress.Parse("192.168.1.99"), 40000), 1));
+        Assert.Null(seen);
+    }
+
+    [Fact]
     public void Prefs_without_a_handler_get_no_reply()
     {
         var s = new SessionManager(new RecordingPad(), Pin, Params);

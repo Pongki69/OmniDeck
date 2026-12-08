@@ -26,6 +26,13 @@ object Protocol {
     const val TYPE_VIDEO: Byte = 0x10
     const val TYPE_AUDIO: Byte = 0x11
     const val TYPE_SEALED: Byte = 0x20
+    /** Phone to PC: keep the virtual controller connected while the mouse and keyboard are used, or not. Older PCs don't answer. */
+    const val TYPE_INPUT_MODE: Byte = 0x12
+    const val TYPE_INPUT_MODE_ACK: Byte = 0x13
+    const val INPUT_MODE_SIZE = 9      // hdr | token u32 | mode u8
+    const val INPUT_MODE_ACK_SIZE = 5  // hdr | mode u8
+    const val INPUT_MODE_ONE_AT_A_TIME = 0
+    const val INPUT_MODE_TOGETHER = 1
 
     const val HELLO_SIZE = 20
     const val WELCOME_SIZE = 20
@@ -315,6 +322,17 @@ object Protocol {
             }
             put(flags.toByte())
         }.array()
+
+    fun buildInputMode(token: Int, together: Boolean): ByteArray =
+        buffer(INPUT_MODE_SIZE).apply {
+            putHeader(TYPE_INPUT_MODE)
+            putInt(token)
+            put((if (together) INPUT_MODE_TOGETHER else INPUT_MODE_ONE_AT_A_TIME).toByte())
+        }.array()
+
+    /** The mode the PC now uses (true: together), or null if this isn't an input mode reply. */
+    fun parseInputModeAck(d: ByteArray, length: Int): Boolean? =
+        if (length == INPUT_MODE_ACK_SIZE && hasHeader(d, length, TYPE_INPUT_MODE_ACK)) d[4].toInt() == INPUT_MODE_TOGETHER else null
 
     /** The theme the PC says both should use, or null if this isn't a prefs reply. */
     fun parsePrefsReply(d: ByteArray, length: Int): Int? =

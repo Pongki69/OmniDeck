@@ -23,6 +23,8 @@ class KeyboardSender(
     private open class Job(val text: String, val key: Int, val modifiers: Int)
     private class PrefsJob(val theme: Int, val changed: Boolean, val overlay: Boolean, val smooth: Boolean, val pcOverlay: Boolean?, val onReply: (Int) -> Unit) : Job("", 0, 0)
 
+    private class InputModeJob(val together: Boolean, val onReply: (Boolean) -> Unit) : Job("", 0, 0)
+
     private val queue = LinkedBlockingQueue<Job>()
     @Volatile private var running = true
 
@@ -59,6 +61,14 @@ class KeyboardSender(
         queue.add(PrefsJob(theme, changed, overlay, smoothPlayback, pcOverlay, onReply))
     }
 
+    /**
+     * Controller and mouse together ([together]) or one at a time. [onReply] gets true once the PC confirms;
+     * false when it never answers (a PC too old to know the setting).
+     */
+    fun setInputMode(together: Boolean, onReply: (Boolean) -> Unit) {
+        queue.add(InputModeJob(together, onReply))
+    }
+
     private fun loop() {
         var id = 0
         try {
@@ -67,6 +77,10 @@ class KeyboardSender(
                 val job = queue.poll(PING_INTERVAL_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
                 if (job == null) {
                     if (measurePing) ping()
+                    continue
+                }
+                if (job is InputModeJob) {
+                    job.onReply(exchangeInputMode(job.together) == job.together)
                     continue
                 }
                 if (job is PrefsJob) {
@@ -119,6 +133,27 @@ class KeyboardSender(
                     socket.receive(reply, PREFS_TIMEOUT_MS)
                     val n = keys.control.open(buffer, reply.length, plain)
                     if (n >= 0) Protocol.parsePrefsReply(plain, n)?.let { return it }
+                }
+            } catch (_: SocketTimeoutException) {
+                // Lost, or a PC too old to answer. Try a few times, then leave it.
+            }
+        }
+        return null
+    }
+
+    private fun exchangeInputMode(together: Boolean): Boolean? {
+        val bytes = keys.clientToHost.seal(Protocol.buildInputMode(token, together))
+        val buffer = ByteArray(128)
+        val plain = ByteArray(64)
+        val reply = DatagramPacket(buffer, buffer.size)
+        repeat(PREFS_ATTEMPTS) {
+            if (!running) return null
+            socket.send(DatagramPacket(bytes, bytes.size))
+            try {
+                while (true) {
+                    socket.receive(reply, PREFS_TIMEOUT_MS)
+                    val n = keys.control.open(buffer, reply.length, plain)
+                    if (n >= 0) Protocol.parseInputModeAck(plain, n)?.let { return it }
                 }
             } catch (_: SocketTimeoutException) {
                 // Lost, or a PC too old to answer. Try a few times, then leave it.

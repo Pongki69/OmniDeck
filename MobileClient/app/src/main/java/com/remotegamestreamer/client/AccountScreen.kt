@@ -200,7 +200,8 @@ internal fun AccountSection(modifier: Modifier) {
                     val today = remember { LocalDate.now() }
                     val ref = StatsPeriods.shift(period, today, offset)
                     val summary = remember(days, period, offset) { StatsPeriods.summarize(period, days, ref, now = today) }
-                    val colors = remember(days) { gameColors(days) }
+                    val chartColor = remember { AppSettings(context).chartColor?.let { AppSettings.parseHexColor(it) }?.let { Color(it) } }
+                    val colors = remember(days, chartColor) { gameColors(days, chartColor) }
                     PeriodStepper(period, offset, ref, today, days) { offset = it }
                     PeriodView(summary, icons, colors, offset)
                 }
@@ -355,10 +356,13 @@ private val OtherColor = Color(0xFF7C8DA6)
  * A colour per game, by all-time playtime, so a game keeps its colour on every tab. The four
  * most-played get a colour; the rest share grey ("Other").
  */
-private fun gameColors(days: List<DayPlay>): Map<String, Color> =
-    days.groupBy { it.key }.mapValues { (_, l) -> l.sumOf { it.seconds } }.entries
-        .sortedByDescending { it.value }.take(SeriesColors.size)
-        .mapIndexed { i, e -> e.key to SeriesColors[i] }.toMap()
+/** [main]: the chart colour picked in Settings, for the most-played game. */
+private fun gameColors(days: List<DayPlay>, main: Color? = null): Map<String, Color> {
+    val palette = if (main != null) listOf(main) + SeriesColors.drop(1) else SeriesColors
+    return days.groupBy { it.key }.mapValues { (_, l) -> l.sumOf { it.seconds } }.entries
+        .sortedByDescending { it.value }.take(palette.size)
+        .mapIndexed { i, e -> e.key to palette[i] }.toMap()
+}
 
 /**
  * Bars per day of the week or month, or per month of the year. Each bar is split by game in the
@@ -427,7 +431,7 @@ private fun BarChart(period: StatsPeriod, buckets: List<StatsBucket>, ranking: L
                                 } else {
                                     b.games.entries.groupBy { colors[it.key] ?: OtherColor }
                                         .mapValues { (_, l) -> l.sumOf { it.value } }
-                                        .entries.sortedBy { (c, _) -> SeriesColors.indexOf(c).let { if (it < 0) Int.MAX_VALUE else it } }
+                                        .entries.sortedBy { (c, _) -> colors.values.indexOf(c).let { if (it < 0) Int.MAX_VALUE else it } }
                                         .reversed().map { it.key to it.value }
                                 }
                                 Column(Modifier.fillMaxWidth().heightIn(min = barW).fillMaxHeight(fraction).clip(RoundedCornerShape(barW / 2)),

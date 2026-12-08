@@ -204,6 +204,9 @@ public sealed class HostSettings
     /// <summary>Mouse or keyboard from the phone unplugs the virtual controller and the controller plugs it back, so games see one at a time.</summary>
     public bool ExclusiveInput { get; set; } = true;
 
+    /// <summary>The Stats chart's main colour as a hex code ("#33AAFF"), for the most-played game. Null: the theme accent.</summary>
+    public string? ChartColor { get; set; }
+
     /// <summary>The mode in force, honouring the older on/off switch.</summary>
     [JsonIgnore]
     public ControllerUiMode EffectiveControllerMode => ControllerNavigation ? ControllerMode : ControllerUiMode.Off;
