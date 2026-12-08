@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text.RegularExpressions;
 using RemoteGameStreamer.Host.Network;
+using RemoteGameStreamer.Host.Platform;
 using RemoteGameStreamer.Host.SecureDesktop;
 
 namespace RemoteGameStreamer.Host.Capture;
@@ -258,6 +259,7 @@ public sealed class ScreenEncoder
         foreach (var a in BuildArguments(_settings, port)) psi.ArgumentList.Add(a);
 
         using var ffmpeg = Process.Start(psi)!;
+        GameFriendly.RunAtNormal(ffmpeg); // never inherit the below-normal priority OmniDeck takes while idle
         string error = "FFmpeg exited";
         ffmpeg.ErrorDataReceived += (_, e) => { if (!string.IsNullOrWhiteSpace(e.Data) && !e.Data.Contains("dts")) error = e.Data; };
         ffmpeg.OutputDataReceived += (_, _) => { };

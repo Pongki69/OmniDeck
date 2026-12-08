@@ -41,7 +41,7 @@ public static class GameLauncher
         try
         {
             if (StartInfo(game, out problem) is not { } start) return false;
-            Process.Start(start);
+            Platform.GameFriendly.StartAtNormal(start)?.Dispose();
             AppLog.Info(game.LaunchUri == null && game.LauncherPath != null
                 ? $"Launching {game.Name} through {Path.GetFileName(game.LauncherPath)}."
                 : $"Launching {game.Name}.");
