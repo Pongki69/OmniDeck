@@ -845,7 +845,7 @@ public partial class MainWindow : Window
 
     private void AddRow(LogEntry e)
     {
-        var row = new LogRow(e.Time.ToString("HH:mm:ss"), e.Message, e.Level);
+        var row = new LogRow(ClockFormat.TimeWithSeconds(e.Time), e.Message, e.Level);
         _rows.Add(row);
         CountLevel(row, +1);
         if (_rows.Count > MaxRows)

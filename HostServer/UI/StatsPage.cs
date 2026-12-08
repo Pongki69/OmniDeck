@@ -341,10 +341,10 @@ public sealed class StatsPage : UserControl
         ShowRanking(bucket.Games, _games, animate);
     }
 
-    /// <summary>"on Sat 6 Dec", "from 14:00 to 15:00", "in March".</summary>
+    /// <summary>"on Sat 6 Dec", "from 2:00 PM to 3:00 PM", "in March".</summary>
     private string BucketName(StatsBucket b) => _period switch
     {
-        StatsPeriod.Day => $"from {b.Start:HH:mm} to {b.End:HH:mm}",
+        StatsPeriod.Day => $"from {ClockFormat.Time(b.Start)} to {ClockFormat.Time(b.End)}",
         StatsPeriod.Year => $"in {b.Start:MMMM}",
         _ => $"on {b.Start:ddd d MMM}",
     };

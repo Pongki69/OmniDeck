@@ -164,7 +164,7 @@ public static class PlayStats
             var start = s.Start > from ? s.Start : from;
             var end = s.End < to ? s.End : to;
             if (end < start) end = start;
-            bars.Add(new StatsBucket(start.ToString("HH:mm"), inside, start, end, new[] { new GameTotal(id, name, inside, 1, 1) }));
+            bars.Add(new StatsBucket(ClockFormat.Time(start), inside, start, end, new[] { new GameTotal(id, name, inside, 1, 1) }));
         }
         bars.Sort((a, b) => a.Start.CompareTo(b.Start));
         // Start is how a clicked bar is found again, so two sessions starting together get distinct ones.

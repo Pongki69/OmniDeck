@@ -539,7 +539,7 @@
                                                         <DataTemplate>
                                                             <Grid>
                                                                 <Grid.ColumnDefinitions>
-                                                                    <ColumnDefinition Width="72" />
+                                                                    <ColumnDefinition Width="92" />
                                                                     <ColumnDefinition Width="*" />
                                                                 </Grid.ColumnDefinitions>
                                                                 <TextBlock Text="{Binding Time}" Foreground="{StaticResource Dim}" />

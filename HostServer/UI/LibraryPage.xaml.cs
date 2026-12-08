@@ -1200,7 +1200,7 @@ public partial class LibraryPage : UserControl
         };
         var left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         left.Children.Add(dot);
-        left.Children.Add(new TextBlock { Text = s.Start.ToString("MMM d, HH:mm"), Foreground = Forms.Res("TabText"), FontSize = 13.5, VerticalAlignment = VerticalAlignment.Center });
+        left.Children.Add(new TextBlock { Text = $"{s.Start:MMM d}, {ClockFormat.Time(s.Start)}", Foreground = Forms.Res("TabText"), FontSize = 13.5, VerticalAlignment = VerticalAlignment.Center });
         if (s.Streamed)
         {
             var badge = Forms.Badge("Streamed", Tone.Accent);

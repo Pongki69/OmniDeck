@@ -107,9 +107,9 @@ public class PlayStatsTests
         };
         var bars = PlayStats.Compute(sessions, StatsPeriod.Day, Now).Buckets;
         Assert.Equal(2, bars.Count);
-        Assert.Equal("00:00", bars[0].Label);
+        Assert.Equal("12:00 AM", bars[0].Label);
         Assert.Equal(3600, bars[0].Seconds, 3);
-        Assert.Equal("13:10", bars[1].Label);
+        Assert.Equal("1:10 PM", bars[1].Label);
         Assert.Equal(5400, bars[1].Seconds, 3);
         Assert.Equal(new DateTime(2026, 12, 9, 14, 40, 0), bars[1].End);
         Assert.Equal("b", Assert.Single(bars[1].Games).GameId);
