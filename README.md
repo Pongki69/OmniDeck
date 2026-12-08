@@ -11,7 +11,11 @@
 ![Android 8+](https://img.shields.io/badge/phone-Android%208%2B-3DDC84)
 ![Encrypted](https://img.shields.io/badge/stream-AES--256--GCM-8A2BE2)
 
-[Download](https://github.com/Pongki69/OmniDeck/releases/latest) · [How it works](#how-it-works) · [Playtime stats](#playtime-stats-and-google-sign-in) · [Security](#security) · [Development](#development)
+[Download](https://github.com/Pongki69/OmniDeck/releases/latest) · [Screenshots](#screenshots) · [How it works](#how-it-works) · [Playtime stats](#playtime-stats-and-google-sign-in) · [Security](#security) · [Development](#development)
+
+<br/>
+
+<img src="docs/screenshots/pc-home.jpg" width="900" alt="OmniDeck on the PC: the home page" />
 
 </div>
 
@@ -24,13 +28,44 @@ OmniDeck has two parts: a **Windows app** that captures your screen and sound, a
 | | |
 |---|---|
 | 🎮 **Stream games** | Up to 4K and 120 FPS with hardware encoding (NVIDIA NVENC or AMD AMF) in H.264, HEVC or AV1, with sound. |
-| 🕹️ **Controls** | Touch controller with a layout editor, Bluetooth/USB gamepads, touchpad mouse, and a full PC keyboard with Ctrl, Alt, Win and F-keys. Input reaches the PC as a virtual Xbox 360 controller. |
+| 🕹️ **Controls** | Touch controller with a layout editor, Bluetooth/USB gamepads, touchpad mouse, and a full PC keyboard with Ctrl, Alt, Win and F-keys. Input reaches the PC as a virtual Xbox 360 controller. Use one input at a time, or the controller and mouse together for games that don't switch by themselves. |
 | 📚 **Game library** | Finds Steam and Epic games by itself. Add any other game by hand, give each game its own stream settings, and launch games from the phone. |
 | ⏱️ **Playtime tracker** | Counts time per game, per session and per day while OmniDeck sits in the tray. It can pause when the game isn't in front or you stop playing. |
-| 📊 **Stats on your phone** | Day, week, month and year charts with per-game bars, a list of every game you've played, and steps back to earlier periods. |
+| 📊 **Stats on PC and phone** | Today as one bar per session, plus week, month and year charts with per-game bars. Pick any colour for each game with a drag-and-drop colour picker. |
 | ☁️ **Google sign-in** | Stats sync to the cloud and are backed up to your own Google Drive. Plays recorded offline upload when the PC is back online. |
 | 📈 **Performance** | Game FPS, frame time, CPU/GPU usage, temperature and power, plus an optional on-screen overlay. |
 | 🔐 **Private** | PIN or password pairing, end-to-end encryption, and no hooks into games. |
+
+## Screenshots
+
+### PC app
+
+| | |
+|:---:|:---:|
+| <img src="docs/screenshots/pc-library.jpg" alt="Library" /> | <img src="docs/screenshots/pc-game-page.jpg" alt="A game's page" /> |
+| **Library**: your games, with playtime and the last 7 days | **Game page**: trailer, stats and a stream profile per game |
+| <img src="docs/screenshots/pc-stats.jpg" alt="Stats" /> | <img src="docs/screenshots/pc-stats-colours.jpg" alt="Colour picker" /> |
+| **Stats**: playtime ranked by game | **Colours**: drag to pick each game's chart colour |
+| <img src="docs/screenshots/pc-stream.jpg" alt="Stream page" /> | <img src="docs/screenshots/pc-performance.jpg" alt="Performance page" /> |
+| **Stream**: address and PIN to pair the phone | **Performance**: game FPS, CPU and GPU |
+| <img src="docs/screenshots/pc-settings.jpg" alt="Settings" /> | <img src="docs/screenshots/pc-quick-menu.jpg" alt="Quick menu" /> |
+| **Settings**: display and sound while streaming | **Quick menu**: Ctrl+G or a controller, from any page |
+
+### Phone app
+
+<p align="center">
+  <img src="docs/screenshots/phone-connect.jpg" width="300" alt="Connect to a PC" />
+  &nbsp;
+  <img src="docs/screenshots/phone-settings.jpg" width="300" alt="Phone settings" />
+</p>
+<p align="center">
+  <img src="docs/screenshots/phone-on-screen-controls.jpg" width="620" alt="On-screen controls over the stream" />
+</p>
+<p align="center">
+  <img src="docs/screenshots/phone-controller-layout.jpg" width="620" alt="Controller layout editor" />
+</p>
+
+<p align="center"><sub>Connect with one tap · settings · on-screen controls · the controller layout editor and button mapping</sub></p>
 
 ## How it works
 
@@ -101,8 +136,8 @@ In the PC app's **Settings**, turn on **Start with Windows**, **Start hidden in 
 | Where | What you see |
 |---|---|
 | **PC → Library** | Each game's playtime, last played, and session history |
-| **PC → Stats** | Totals and charts across all your games |
-| **Phone → Account & stats** | **Today / Week / Month / Year / All** charts with per-game coloured bars. Tap a bar for that day's games, tap a game to see the days you played it, and use ‹ › to step back to earlier periods. |
+| **PC → Stats** | Totals, a ranking and charts across all your games. **Today** shows one bar per session. **Colours** sets each game's colour. |
+| **Phone → Account & stats** | **Today / Week / Month / Year / All** charts with per-game coloured bars. Tap a bar for that day's games, tap a game to see the days you played it, and use ‹ › to step back to earlier periods. **Colours** picks each game's colour on the phone. |
 
 **Sign in** with Google on both apps: on the PC under *Settings → System → Google account*, on the phone under *Account & stats*. Use the same account on both.
 
@@ -139,6 +174,8 @@ Allow mouse and keyboard on the PC first, under **Allow mouse and keyboard from 
 - The key toolbar has sticky **Ctrl / Alt / Shift / Win** (long-press to lock), **Fn** for F1–F12, Esc, Tab, Home/End, PgUp/PgDn, PrtScr, arrows, and shortcuts like Ctrl+C, Ctrl+V and Alt+Tab.
 
 Modifiers are pressed and released with each key in one go, so a key can never stay stuck down on the PC.
+
+By default the PC uses one input at a time: touching the mouse hides the virtual controller, and a controller button brings it back. Some games only notice a controller that stays plugged in. For those, turn on **Controller and mouse together** in the phone's *Display & controls* settings, and both stay connected.
 </details>
 
 ## PC app
@@ -146,7 +183,7 @@ Modifiers are pressed and released with each key in one go, so a key can never s
 | Page | What's on it |
 |---|---|
 | **Stream** | Address, PIN, live stream details, connection quality and **End stream** |
-| **Library** | Your games, filters, search, launch, per-game stream profiles, display and sound settings, trailers |
+| **Library** | Your games, filters, search, launch, per-game stream profiles, display and sound settings, trailers (paused while a game runs or OmniDeck is in the background) |
 | **Performance** | Game FPS and frame time, stream FPS, CPU/GPU usage, temperature and power, and the on-top overlay |
 | **Stats** | Playtime totals and charts |
 | **Settings** | Stream profile, display and sound while streaming, playtime rules, controller shortcuts, theme, startup and tray, Google account, export diagnostics |
