@@ -6,6 +6,10 @@ namespace HostServer.Tests;
 
 public class TrailerLinkTests
 {
+    // A WebView2 SDK update that renames these would bring back the endless frame capture behind games.
+    [Fact]
+    public void CanStopTheBrowsersFrameCapture() => Assert.True(TrailerPlayer.CanPauseCapture);
+
     [Theory]
     [InlineData("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "dQw4w9WgXcQ")]
     [InlineData("https://youtube.com/watch?feature=share&v=dQw4w9WgXcQ&t=30", "dQw4w9WgXcQ")]

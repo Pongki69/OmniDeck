@@ -1,8 +1,10 @@
 using System.Diagnostics;
 using System.IO;
+using System.Reflection;
 using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
 using RemoteGameStreamer.Host.Settings;
@@ -14,9 +16,9 @@ namespace RemoteGameStreamer.Host.UI;
 /// WebView2 runtime that comes with Windows. The browser is created the first time a trailer is shown and then
 /// kept: each WebView2CompositionControl that is created and disposed leaves about 100 MB and hundreds of threads
 /// behind in OmniDeck, so switching games only navigates the one browser. When the page closes or a game starts it
-/// loads an empty page, hides and is suspended, so nothing plays or draws alongside a game. While OmniDeck isn't the
-/// app in front (Alt+Tab, a game or another program took over) it is muted and paused, and it carries on when
-/// OmniDeck comes back.
+/// loads an empty page, hides, stops its frame capture and is suspended, so nothing plays or draws alongside a game.
+/// While OmniDeck isn't the app in front (Alt+Tab, a game or another program took over) it is muted and paused with
+/// its frame capture stopped, and it carries on when OmniDeck comes back.
 /// </summary>
 public sealed partial class TrailerPlayer : ContentControl
 {
@@ -117,6 +119,7 @@ public sealed partial class TrailerPlayer : ContentControl
     private void ApplyAway()
     {
         if (_loaded is not { Length: > 0 } || _web?.CoreWebView2 is not { } core) return; // nothing playing: leave it asleep
+        SetCapture(!_away);
         try
         {
             core.IsMuted = _away; // immediate, even before the player inside the page is ready for commands
@@ -148,7 +151,10 @@ public sealed partial class TrailerPlayer : ContentControl
         _loaded = want;
         try
         {
+            // Stop copying frames before hiding; showing restarts it by itself once the player has a size.
+            if (source == null || _away) SetCapture(false);
             _web.Visibility = source != null ? Visibility.Visible : Visibility.Collapsed;
+            if (source != null && !_away) SetCapture(true);
             core.IsMuted = _away || source == null;
             // The page with no video draws nothing and plays nothing, which leaves the browser idle enough to suspend.
             core.Navigate(source == null
@@ -172,6 +178,45 @@ public sealed partial class TrailerPlayer : ContentControl
         catch (Exception ex) when (ex is InvalidOperationException or System.Runtime.InteropServices.COMException)
         {
             // Still visible for a moment, or closing: it stays awake on an empty page, which costs nothing much.
+        }
+    }
+
+    // WebView2CompositionControl draws by screen-capturing the browser's own surface (Windows.Graphics.Capture) into
+    // a D3DImage, and it keeps that capture running for as long as the control exists: hiding the control, suspending
+    // the browser or loading an empty page doesn't stop it. Every captured frame costs a new GPU buffer, which some
+    // drivers (AMD's, seen on an RX 9070 XT) only hand back in bulk, so a parked player climbed past 20 GB of commit
+    // and filled the VRAM beside a running game. The SDK has no switch for it, so its capture object is stopped here.
+    internal const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
+    internal static readonly FieldInfo? CaptureField = typeof(WebView2CompositionControl).GetField("_d3dImage", Private);
+    internal static readonly MethodInfo? StopCaptureMethod = CaptureField?.FieldType.GetMethod("ResetState", Private, Type.EmptyTypes);
+    internal static readonly MethodInfo? StartCaptureMethod = CaptureField?.FieldType.GetMethod("UpdateSize", Private, new[] { typeof(int), typeof(int) });
+    private static bool _captureWarned;
+
+    /// <summary>The WebView2 SDK in use still has the capture object this player stops (checked by a test, for SDK updates).</summary>
+    public static bool CanPauseCapture => StopCaptureMethod != null && StartCaptureMethod != null;
+
+    /// <summary>
+    /// Starts or stops the frame copying of the browser. Starting needs the player's size; when it has none yet (just
+    /// made visible) the control starts it by itself on the size change that follows.
+    /// </summary>
+    private void SetCapture(bool on)
+    {
+        if (_web is not { } web) return;
+        try
+        {
+            if (CaptureField?.GetValue(web) is not { } capture) return; // not drawn yet: nothing is capturing
+            if (!on) StopCaptureMethod!.Invoke(capture, null);
+            else if (web.ActualWidth > 0 && web.ActualHeight > 0)
+            {
+                double dpi = VisualTreeHelper.GetDpi(web).DpiScaleX;
+                StartCaptureMethod!.Invoke(capture, new object[] { (int)(web.ActualWidth * dpi), (int)(web.ActualHeight * dpi) });
+            }
+        }
+        catch (Exception ex) when (ex is TargetInvocationException or NullReferenceException or ArgumentException or InvalidOperationException)
+        {
+            if (_captureWarned) return;
+            _captureWarned = true;
+            AppLog.Warn($"Couldn't pause the trailer's frame capture: {(ex as TargetInvocationException)?.InnerException?.Message ?? ex.Message}");
         }
     }
 
